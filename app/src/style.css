@@ -1,0 +1,75 @@
+/* Only what is special about this app. Everything else comes from the desktop. */
+.stage {
+  border-radius: 18px;
+  color: white;
+  background-color: #0a2f6b;
+  background-image:
+    radial-gradient(480px 360px at 2% 0%, alpha(#5a6bff, 0.55), alpha(#5a6bff, 0)),
+    radial-gradient(460px 380px at 80% 70%, alpha(#3fd0ff, 0.5), alpha(#3fd0ff, 0)),
+    linear-gradient(115deg, #06152f, #0a2f6b 55%, #0b57b0);
+}
+.stage.bad {
+  background-image:
+    radial-gradient(480px 360px at 2% 0%, alpha(#5a6bff, 0.55), alpha(#5a6bff, 0)),
+    radial-gradient(460px 380px at 80% 70%, alpha(#ff9254, 0.38), alpha(#ff9254, 0)),
+    linear-gradient(115deg, #06152f, #0a2f6b 55%, #0b57b0);
+}
+.stage .hero { font-size: 2.4em; font-weight: 700; }
+.stage .soft { color: #d5e2f5; }
+.stage .big { font-size: 1.15em; font-weight: 700; }
+.stage .name { font-size: 1.05em; font-weight: 700; }
+.stage .percent { font-size: 0.95em; font-weight: 700; }
+.stage button.main { background: white; color: #0a2f6b; }
+.stage button.main:hover { background: #dcebff; }
+.stage button.main:active { background: #c5dcfa; }
+.stage button.glass { background: alpha(white, 0.14); color: white; box-shadow: inset 0 0 0 1px alpha(white, 0.25); }
+.stage button.glass:hover { background: alpha(white, 0.22); }
+.stage button.glass:active { background: alpha(white, 0.3); }
+.stage button:focus-visible { outline-color: white; outline-offset: 2px; }
+.stage separator { background: alpha(white, 0.22); }
+.stage.foot button { padding: 7px 18px; border-radius: 99px; }
+.need { padding: 5px 16px 5px 6px; border-radius: 99px; background: alpha(white, 0.14); font-weight: 600; }
+.need .number { min-width: 24px; min-height: 24px; border-radius: 12px; background: white; color: #0a2f6b; font-size: 0.9em; }
+
+button.tile { padding: 14px 16px; border-radius: 14px; background: @card_bg_color; box-shadow: 0 0 0 1px alpha(black, 0.05), 0 1px 3px 1px alpha(black, 0.07); font-weight: normal; }
+button.tile:hover { background: mix(@card_bg_color, @window_fg_color, 0.05); }
+button.tile.add { background: alpha(currentColor, 0.05); box-shadow: none; }
+button.tile.add:hover { background: alpha(currentColor, 0.09); }
+.tile .name { font-weight: 600; }
+flowboxchild { padding: 0; border-radius: 14px; }
+
+.chip { padding: 1px 9px; border-radius: 99px; font-size: 0.86em; background: alpha(currentColor, 0.08); }
+.chip.new { color: @accent_color; background: alpha(@accent_bg_color, 0.13); }
+.chip.ok { color: #14764d; background: alpha(#1fa66f, 0.16); }
+.chip.warn { color: @warning_color; background: alpha(@warning_bg_color, 0.18); }
+.dark .chip.ok { color: #6fe3b2; }
+
+.pane { border-radius: 16px; background: @card_bg_color; box-shadow: 0 0 0 1px alpha(black, 0.05), 0 1px 3px 1px alpha(black, 0.07); }
+.pane:drop(active) { box-shadow: 0 0 0 2px @accent_bg_color; }
+.pane .title { font-size: 1.1em; font-weight: 700; }
+.pane .crumbs button { padding: 3px 8px; min-height: 22px; font-weight: normal; }
+.pane .crumbs button.last { font-weight: 600; }
+.pane .actions { border-top: 1px solid alpha(currentColor, 0.1); padding: 0 8px 0 16px; }
+.pane .actions button { padding: 5px 11px; }
+.drop-note { padding: 9px 18px; border-radius: 99px; background: @accent_bg_color; color: @accent_fg_color; font-weight: 600; }
+
+.files { background: none; }
+.files > row { padding: 0; }
+.files > row > * { padding: 7px 8px 4px 14px; }
+.files > row:drop(active), .files .into:drop(active) { box-shadow: none; }
+.files .into:drop(active) { border-radius: 8px; outline: 2px solid @accent_bg_color; outline-offset: -2px; }
+.files .ticked { background: alpha(@accent_bg_color, 0.12); }
+.folder { color: @accent_color; }
+
+.banner { padding: 6px 8px 6px 14px; border-radius: 12px; background: alpha(@accent_bg_color, 0.13); }
+.banner.bad { background: alpha(@error_bg_color, 0.16); box-shadow: inset 0 0 0 1px alpha(@error_bg_color, 0.55); }
+.key { padding: 12px; border-radius: 10px; background: alpha(currentColor, 0.08); font-family: monospace; font-size: 0.92em; }
+.sides { padding: 3px; border-radius: 10px; background: alpha(currentColor, 0.08); }
+.sides button { padding: 4px; border-radius: 8px; background: none; box-shadow: none; }
+.sides button:checked { background: @card_bg_color; box-shadow: 0 1px 3px alpha(black, 0.2); }
+
+/* Four in a row have to fit into a narrow window, in every language. */
+.kinds > button { padding-left: 8px; padding-right: 8px; }
+
+/* A field to type in needs no pencil that says so. */
+row.entry .edit-icon { -gtk-icon-size: 1px; min-width: 0; min-height: 0; margin: 0; padding: 0; opacity: 0; }

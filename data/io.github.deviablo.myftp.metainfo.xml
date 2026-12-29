@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.deviablo.myftp</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>My FTP</name>
+  <summary>Move files between your PC and your server</summary>
+  <summary xml:lang="de">Dateien zwischen deinem PC und deinem Server übertragen</summary>
+  <summary xml:lang="es">Transfiere archivos entre tu PC y tu servidor</summary>
+  <summary xml:lang="fr">Transférez des fichiers entre votre PC et votre serveur</summary>
+  <summary xml:lang="it">Trasferisci file tra il tuo PC e il tuo server</summary>
+  <summary xml:lang="pt_BR">Transfira arquivos entre o seu PC e o seu servidor</summary>
+  <developer id="io.github.deviablo"><name>Deviablo</name></developer>
+  <description>
+    <p>A simple client for SFTP, FTPS and FTP. Your PC is on the left, the server on the right, and files move from one side to the other.</p>
+    <p xml:lang="de">Ein einfacher Client für SFTP, FTPS und FTP. Links ist dein PC, rechts der Server, und Dateien wandern von einer Seite auf die andere.</p>
+    <p xml:lang="es">Un cliente sencillo para SFTP, FTPS y FTP. Tu PC está a la izquierda, el servidor a la derecha, y los archivos pasan de un lado al otro.</p>
+    <p xml:lang="fr">Un client simple pour SFTP, FTPS et FTP. Votre PC est à gauche, le serveur à droite, et les fichiers passent d’un côté à l’autre.</p>
+    <p xml:lang="it">Un client semplice per SFTP, FTPS e FTP. Il tuo PC è a sinistra, il server a destra, e i file passano da una parte all’altra.</p>
+    <p xml:lang="pt_BR">Um cliente simples para SFTP, FTPS e FTP. O seu PC fica à esquerda, o servidor à direita, e os arquivos passam de um lado para o outro.</p>
+    <ul>
+      <li>Finds the encrypted connection by itself</li>
+      <li xml:lang="de">Findet die verschlüsselte Verbindung selbst</li>
+      <li xml:lang="es">Encuentra la conexión cifrada por sí solo</li>
+      <li xml:lang="fr">Trouve la connexion chiffrée tout seul</li>
+      <li xml:lang="it">Trova da solo la connessione cifrata</li>
+      <li xml:lang="pt_BR">Encontra a conexão criptografada sozinho</li>
+      <li>Goes on after an interruption</li>
+      <li xml:lang="de">Macht nach einer Unterbrechung weiter</li>
+      <li xml:lang="es">Continúa después de una interrupción</li>
+      <li xml:lang="fr">Reprend après une interruption</li>
+      <li xml:lang="it">Riprende dopo un’interruzione</li>
+      <li xml:lang="pt_BR">Continua depois de uma interrupção</li>
+      <li>Opens files in your own editor and uploads every save</li>
+      <li xml:lang="de">Öffnet Dateien in deinem Editor und lädt jedes Speichern hoch</li>
+      <li xml:lang="es">Abre archivos en tu editor y sube cada cambio que guardas</li>
+      <li xml:lang="fr">Ouvre les fichiers dans votre éditeur et envoie chaque enregistrement</li>
+      <li xml:lang="it">Apre i file nel tuo editor e carica ogni salvataggio</li>
+      <li xml:lang="pt_BR">Abre arquivos no seu editor e envia cada alteração salva</li>
+      <li>Keeps passwords in the keyring of your desktop</li>
+      <li xml:lang="de">Bewahrt Passwörter im Schlüsselbund deines Desktops auf</li>
+      <li xml:lang="es">Guarda las contraseñas en el depósito de claves del escritorio</li>
+      <li xml:lang="fr">Garde les mots de passe dans le trousseau de votre bureau</li>
+      <li xml:lang="it">Conserva le password nel portachiavi del desktop</li>
+      <li xml:lang="pt_BR">Guarda as senhas no chaveiro do seu ambiente</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.deviablo.myftp.desktop</launchable>
+  <url type="homepage">https://github.com/deviablo/myftp</url>
+  <url type="bugtracker">https://github.com/deviablo/myftp/issues</url>
+  <screenshots>
+    <screenshot type="default"><image>https://raw.githubusercontent.com/deviablo/myftp/main/data/screenshots/server.png</image></screenshot>
+    <screenshot><image>https://raw.githubusercontent.com/deviablo/myftp/main/data/screenshots/overview.png</image></screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <supports><control>pointing</control><control>keyboard</control><control>touch</control></supports>
+  <requires><display_length compare="ge">360</display_length><internet>always</internet></requires>
+  <releases>
+    <release version="1.0.0" date="2026-12-28"/>
+  </releases>
+</component>

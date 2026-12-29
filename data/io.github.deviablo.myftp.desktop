@@ -1,0 +1,26 @@
+[Desktop Entry]
+Type=Application
+Name=My FTP
+GenericName=FTP Client
+GenericName[de]=FTP-Client
+GenericName[es]=Cliente FTP
+GenericName[fr]=Client FTP
+GenericName[it]=Client FTP
+GenericName[pt_BR]=Cliente FTP
+Comment=Move files between your PC and your server
+Comment[de]=Dateien zwischen deinem PC und deinem Server übertragen
+Comment[es]=Transfiere archivos entre tu PC y tu servidor
+Comment[fr]=Transférez des fichiers entre votre PC et votre serveur
+Comment[it]=Trasferisci file tra il tuo PC e il tuo server
+Comment[pt_BR]=Transfira arquivos entre o seu PC e o seu servidor
+Exec=my-ftp
+Icon=io.github.deviablo.myftp
+Terminal=false
+Categories=GTK;Network;FileTransfer;
+Keywords=ftp;sftp;ftps;upload;download;server;website;
+Keywords[de]=ftp;sftp;ftps;hochladen;herunterladen;Server;Webseite;
+Keywords[es]=ftp;sftp;ftps;subir;descargar;servidor;sitio web;
+Keywords[fr]=ftp;sftp;ftps;envoyer;télécharger;serveur;site web;
+Keywords[it]=ftp;sftp;ftps;caricare;scaricare;server;sito web;
+Keywords[pt_BR]=ftp;sftp;ftps;enviar;baixar;servidor;site;
+StartupNotify=true

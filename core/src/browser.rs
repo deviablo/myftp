@@ -1,0 +1,137 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tokio::sync::{Mutex, MutexGuard};
+
+use crate::{remove_tree, Connector, Entry, Line, Progress, Protocol, Result, Upload};
+
+/// The connection somebody is looking through. It comes back by itself, and can be used from several places,
+/// one after the other. Transfers have their own, so that looking around never has to wait for them.
+pub struct Browser {
+    connector: Arc<Connector>,
+    line: Mutex<Open>,
+}
+
+struct Open {
+    line: Line,
+    used: Instant,
+}
+
+impl Open {
+    /// A dead connection must not be there for the next one.
+    fn settle<T>(&mut self, result: Result<T>) -> Result<T> {
+        if result.as_ref().is_err_and(|e| e.is_transient()) {
+            self.line.hang_up();
+        }
+        result
+    }
+}
+
+/// Asks once: whether something was done before the connection broke cannot be known here.
+macro_rules! once {
+    ($self:ident, $method:ident($($arg:expr),*)) => {{
+        let mut open = $self.ready().await?;
+        let result = open.line.remote().await?.$method($($arg),*).await;
+        open.settle(result)
+    }};
+}
+
+/// After this, a connection may have been closed by the server without us noticing.
+const STALE: Duration = Duration::from_secs(20);
+
+impl Browser {
+    pub fn new(connector: Arc<Connector>) -> Browser {
+        let line = Line::new(connector.clone()).with_pauses([1, 3].map(Duration::from_secs).into());
+        Browser { connector, line: Mutex::new(Open { line, used: Instant::now() }) }
+    }
+
+    pub fn connector(&self) -> &Arc<Connector> {
+        &self.connector
+    }
+
+    /// Connects. This is where questions about trust come up. Returns what is spoken and the folder the server starts in.
+    pub async fn connect(&self) -> Result<(Protocol, String)> {
+        let mut open = self.ready().await?;
+        let remote = open.line.remote().await?;
+        Ok((remote.protocol(), remote.home().await?))
+    }
+
+    pub async fn list(&self, folder: &str) -> Result<Vec<Entry>> {
+        let mut open = self.ready().await?;
+        match open.line.remote().await?.list(folder).await {
+            Err(e) if e.is_transient() => {
+                open.line.hang_up();
+                let result = open.line.remote().await?.list(folder).await;
+                open.settle(result)
+            }
+            result => result,
+        }
+    }
+
+    pub async fn stat(&self, path: &str) -> Result<Entry> {
+        once!(self, stat(path))
+    }
+
+    pub async fn create_folder(&self, path: &str) -> Result<()> {
+        once!(self, create_folder(path))
+    }
+
+    pub async fn rename(&self, from: &str, to: &str) -> Result<()> {
+        once!(self, rename(from, to))
+    }
+
+    pub async fn set_mode(&self, path: &str, mode: u32) -> Result<()> {
+        once!(self, set_mode(path, mode))
+    }
+
+    /// Deletes entries of a listing of `folder` with everything in them. `progress` counts across all of them.
+    pub async fn remove(&self, folder: &str, entries: &[Entry], progress: &Progress) -> Result<()> {
+        let mut open = self.ready().await?;
+        for entry in entries {
+            let before = progress.done();
+            let one = progress.sharing_cancel();
+            let result = remove_tree(open.line.remote().await?, folder, entry, &one).await;
+            progress.set(before + one.done());
+            open.settle(result)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn upload(&self, upload: &mut Upload, progress: &Progress) -> Result<()> {
+        upload.run(&mut self.ready().await?.line, progress).await
+    }
+
+    pub(crate) async fn discard(&self, upload: &mut Upload) -> Result<()> {
+        upload.discard(&mut self.ready().await?.line).await
+    }
+
+    /// Call it every half a minute or so. Does nothing if the connection is in use anyway.
+    pub async fn keep_alive(&self) {
+        if let Ok(mut open) = self.line.try_lock() {
+            if open.line.is_open() {
+                let alive = match open.line.remote().await {
+                    Ok(remote) => remote.keep_alive().await.is_ok(),
+                    Err(_) => false,
+                };
+                if !alive {
+                    open.line.hang_up();
+                }
+                open.used = Instant::now();
+            }
+        }
+    }
+
+    pub async fn close(&self) {
+        self.line.lock().await.line.close().await;
+    }
+
+    /// Our turn, with a connection that very likely works.
+    async fn ready(&self) -> Result<MutexGuard<'_, Open>> {
+        let mut open = self.line.lock().await;
+        if open.line.is_open() && open.used.elapsed() > STALE && open.line.remote().await?.keep_alive().await.is_err() {
+            open.line.hang_up();
+        }
+        open.used = Instant::now();
+        Ok(open)
+    }
+}

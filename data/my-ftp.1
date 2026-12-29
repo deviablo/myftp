@@ -1,0 +1,25 @@
+.TH MY-FTP 1 "December 2026" "My FTP 1.0.0"
+.SH NAME
+my-ftp \- move files between your PC and your server
+.SH SYNOPSIS
+.B my-ftp
+[\fB\-\-lang\fR \fICODE\fR] [\fB\-\-demo\fR \fIFOLDER\fR] [\fB\-\-light\fR|\fB\-\-dark\fR] [\fB\-\-version\fR]
+.SH DESCRIPTION
+A client for SFTP, FTPS and FTP with a window: this PC on the left, the server on the right.
+.SH OPTIONS
+.TP
+.BI \-\-lang " CODE"
+Use this language: en, de, es, fr, it or pt-BR.
+.TP
+.BI \-\-demo " FOLDER"
+Show made-up servers that live in \fIFOLDER\fR. Never connects to anything.
+.TP
+.BR \-\-light ", " \-\-dark
+Do not follow the desktop.
+.SH FILES
+.TP
+.I ~/.local/share/my-ftp
+Servers without their passwords, accepted keys and certificates, and copies of files that are being edited.
+.TP
+.I ~/.ssh/known_hosts
+Is read, never written.

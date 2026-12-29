@@ -1,0 +1,64 @@
+use async_trait::async_trait;
+use tokio::io::{AsyncRead, AsyncWrite};
+
+use crate::{Entry, Kind, Progress, Protocol, Result};
+
+/// An open connection to a server. All paths are absolute.
+///
+/// Once a method has returned [`crate::Error::ConnectionLost`], the connection is dead and a new one is needed.
+#[async_trait]
+pub trait Remote: Send {
+    /// What is really spoken, never [`Protocol::Auto`].
+    fn protocol(&self) -> Protocol;
+
+    /// The folder the server starts in.
+    async fn home(&mut self) -> Result<String>;
+    async fn list(&mut self, folder: &str) -> Result<Vec<Entry>>;
+    async fn stat(&mut self, path: &str) -> Result<Entry>;
+    /// `None` if the file is there but the server does not tell its size.
+    async fn size(&mut self, path: &str) -> Result<Option<u64>>;
+    /// Where a link finally leads, `None` if the server cannot say.
+    async fn resolve(&mut self, path: &str) -> Result<Option<String>>;
+
+    async fn create_folder(&mut self, path: &str) -> Result<()>;
+    /// Fails with `Exists` instead of replacing something.
+    async fn rename(&mut self, from: &str, to: &str) -> Result<()>;
+    /// Puts `from` in the place of `to`. Not every server can do this if `to` exists.
+    async fn replace(&mut self, from: &str, to: &str) -> Result<()>;
+    /// Also deletes links, and only the link itself.
+    async fn remove_file(&mut self, path: &str) -> Result<()>;
+    /// Only empty folders.
+    async fn remove_folder(&mut self, path: &str) -> Result<()>;
+    async fn set_mode(&mut self, path: &str, mode: u32) -> Result<()>;
+    /// The last look before a folder is emptied: whether `path` really is one, and not a link to one or something else by
+    /// now. If so nothing happens, otherwise it is deleted like a file. When in doubt this is an error, because what is
+    /// behind a link must not be deleted with it.
+    async fn remove_unless_folder(&mut self, path: &str) -> Result<bool> {
+        let entry = self.stat(path).await?;
+        if entry.kind == Kind::Folder && entry.link.is_none() {
+            return Ok(true);
+        }
+        self.remove_file(path).await.map(|_| false)
+    }
+    /// Whether the time from `stat` is precise enough to notice every change.
+    fn tells_time(&self) -> bool {
+        true
+    }
+    /// Up to where the last `write` has certainly arrived without holes. `None` if that is as far as the file goes.
+    fn sure(&self) -> Option<u64> {
+        None
+    }
+    /// The connection is out of step because somebody stopped waiting for an answer. It must not be used any more.
+    fn is_broken(&self) -> bool {
+        false
+    }
+
+    /// Copies the file from `offset` on into `to`.
+    async fn read(&mut self, path: &str, offset: u64, to: &mut (dyn AsyncWrite + Send + Unpin), progress: &Progress) -> Result<()>;
+    /// With offset 0 the file is created or emptied, otherwise continued.
+    async fn write(&mut self, path: &str, offset: u64, from: &mut (dyn AsyncRead + Send + Unpin), progress: &Progress) -> Result<()>;
+
+    /// Keeps the server from hanging up while nothing happens.
+    async fn keep_alive(&mut self) -> Result<()>;
+    async fn close(&mut self);
+}
