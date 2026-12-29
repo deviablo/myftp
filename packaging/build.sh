@@ -58,7 +58,7 @@ DOC=$ROOT/usr/share/doc/my-ftp
 mkdir -p "$DOC" "$ROOT/DEBIAN"
 gzip -9n < "$WORK/THIRD-PARTY" > "$DOC/third-party-licenses.gz"
 { printf 'Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\nUpstream-Name: My FTP\nSource: https://github.com/deviablo/myftp\n\nFiles: *\nCopyright: 2026 My FTP contributors\nLicense: Expat\n'; tail -n +5 LICENSE | sed 's/^$/./; s/^/ /'; } > "$DOC/copyright"
-printf 'my-ftp (%s) stable; urgency=medium\n\n  * See https://github.com/deviablo/myftp/releases\n\n -- Deviablo <noreply@github.com>  %s\n' "$VERSION" "$(date -R -d 2026-12-28)" | gzip -9n > "$DOC/changelog.gz"
+printf 'my-ftp (%s) stable; urgency=medium\n\n  * See https://github.com/deviablo/myftp/releases\n\n -- Deviablo <noreply@github.com>  %s\n' "$VERSION" "$(date -R -d 2026-12-29)" | gzip -9n > "$DOC/changelog.gz"
 GLIBC=$(objdump -T "$BIN" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -Vu | tail -1)
 cat > "$ROOT/DEBIAN/control" <<CONTROL
 Package: my-ftp
