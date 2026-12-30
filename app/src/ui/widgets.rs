@@ -117,3 +117,22 @@ pub fn update_store<T: PartialEq + 'static>(store: &gtk::gio::ListStore, old: &m
         store.splice(front as u32, gone as u32, &items);
     }
 }
+
+/// Opens a menu in `parent`: where the mouse is, or at something with a size.
+pub fn pop_up(parent: &impl IsA<gtk::Widget>, menu: &gtk::gio::Menu, group: Option<&gtk::gio::SimpleActionGroup>, at: (i32, i32), size: Option<(i32, i32)>) {
+    let popover = gtk::PopoverMenu::from_model(Some(menu));
+    popover.insert_action_group("row", group);
+    popover.set_parent(parent);
+    let (width, height) = size.unwrap_or((1, 1));
+    popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(at.0, at.1, width, height)));
+    if size.is_none() {
+        popover.set_has_arrow(false);
+        popover.set_halign(Align::Start);
+    }
+    popover.connect_closed(|p| {
+        // The action still needs it.
+        let p = p.clone();
+        glib::idle_add_local_once(move || p.unparent());
+    });
+    popover.popup();
+}

@@ -5,13 +5,15 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
 use crate::path::{self, join};
+use crate::queue::DEEP;
+use crate::sftp::MANY;
 use crate::{Connector, Entry, Error, Kind, Line, Progress, Protocol, Remote, Result};
 
 /// Deletes something from a listing of `folder`, with everything in it. Links are deleted, never what they point to.
 ///
 /// `progress` counts what is gone so far.
 pub async fn remove_tree(remote: &mut dyn Remote, folder: &str, entry: &Entry, progress: &Progress) -> Result<()> {
-    remove_all(remote, None, folder, std::slice::from_ref(entry), progress).await
+    remove_all(remote, None, folder, std::slice::from_ref(entry), progress, false).await
 }
 
 /// Files that are handed out together. Calling it off takes effect after so many at the latest.
@@ -57,16 +59,20 @@ struct Job<'a> {
     progress: &'a Progress,
     /// Sends many deletions without waiting for each answer.
     quick: bool,
+    /// How deep the folder is where it begins.
+    depth: usize,
 }
 
 /// Deletes entries of a listing of `folder`. With a `connector`, further connections help if there is much to do.
-pub(crate) async fn remove_all(remote: &mut dyn Remote, connector: Option<&Arc<Connector>>, folder: &str, entries: &[Entry], progress: &Progress) -> Result<()> {
+/// `again` goes on with what was begun before, so some of it may be gone already.
+pub(crate) async fn remove_all(remote: &mut dyn Remote, connector: Option<&Arc<Connector>>, folder: &str, entries: &[Entry], progress: &Progress, again: bool) -> Result<()> {
     if entries.iter().any(|e| !path::is_safe_name(&e.name)) {
         return Err(Error::BadName);
     }
-    let mut state = State { folders: Vec::new(), pile: Vec::new(), hard: Vec::new(), alone: false, helpers: 0, busy: 0, gone: 0, failed: None };
+    let mut state = State { folders: Vec::new(), pile: Vec::new(), hard: Vec::new(), alone: false, helpers: 0, busy: 0, gone: if again { progress.done() } else { 0 }, failed: None };
     state.found(None, folder, entries);
-    let job = Job { state: Mutex::new(state), changed: Notify::new(), progress, quick: remote.protocol() == Protocol::Sftp };
+    state.pile.iter_mut().for_each(|(_, a)| *a = again);
+    let job = Job { state: Mutex::new(state), changed: Notify::new(), progress, quick: remote.protocol() == Protocol::Sftp, depth: folder.matches('/').count() };
     let helpers = async {
         if let Some(connector) = connector {
             let help = || job.help(connector);
@@ -197,6 +203,8 @@ impl Job<'_> {
                 s.alone = false;
                 match result {
                     Ok(()) => {}
+                    // Gone already, or not readable while others are at work. Alone it will show.
+                    Err(Error::NotFound) if again && !alone => s.hard.push(task),
                     Err(_) if lost && !first => s.pile.push((task, true)),
                     Err(e) if lost || alone || s.helpers == 0 => {
                         s.failed.get_or_insert(e);
@@ -262,6 +270,11 @@ impl Job<'_> {
                     }
                 }
                 let entries = remote.list(&path).await?;
+                // A server could always show one more folder inside.
+                if path.matches('/').count() > self.depth + DEEP || self.state.lock().unwrap().folders.len() > MANY {
+                    self.change(|s| s.failed = Some(Error::Server("the folders lead in circles".into())));
+                    return Ok(());
+                }
                 self.change(|s| s.found(Some(*i), &path, &entries));
             }
             Task::Leave(i) => {

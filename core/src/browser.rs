@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, MutexGuard};
 
 use crate::tree::remove_all;
-use crate::{pack, Connector, Entry, Line, Progress, Protocol, Result, Upload};
+use crate::{pack, Connector, Entry, Error, Kind, Line, Progress, Protocol, Result, Upload};
 
 /// The connection somebody is looking through. It comes back by itself, and can be used from several places,
 /// one after the other. Transfers have their own, so that looking around never has to wait for them.
@@ -39,6 +39,9 @@ macro_rules! once {
 
 /// After this, a connection may have been closed by the server without us noticing.
 const STALE: Duration = Duration::from_secs(20);
+
+/// Up to so many files are deleted faster than a connection is made.
+const QUICK: usize = 8;
 
 impl Browser {
     pub fn new(connector: Arc<Connector>) -> Browser {
@@ -85,11 +88,32 @@ impl Browser {
         once!(self, set_mode(path, mode))
     }
 
-    /// Deletes entries of a listing of `folder` with everything in them, if there are many over several connections. `progress` counts across all of them.
+    /// Deletes entries of a listing of `folder` with everything in them, if there are many over several connections. `progress` counts
+    /// across all of them. What may take a while gets a connection of its own if the server allows that, so that looking around goes on.
     pub async fn remove(&self, folder: &str, entries: &[Entry], progress: &Progress) -> Result<()> {
-        let mut open = self.ready().await?;
-        let result = remove_all(open.line.remote().await?, Some(&self.connector), folder, entries, progress).await;
-        open.settle(result)
+        let work = async {
+            let mut again = false;
+            if entries.len() > QUICK || entries.iter().any(|e| e.kind == Kind::Folder && e.link.is_none()) {
+                if let Ok(mut own) = self.connector.connect().await {
+                    let result = remove_all(own.as_mut(), Some(&self.connector), folder, entries, progress, false).await;
+                    if !matches!(&result, Err(e) if e.is_transient()) {
+                        own.close().await;
+                        return result;
+                    }
+                    // It broke. The one for looking around takes over.
+                    again = true;
+                }
+            }
+            let mut open = self.ready().await?;
+            let result = remove_all(open.line.remote().await?, Some(&self.connector), folder, entries, progress, again).await;
+            open.settle(result)
+        };
+        // Also while it is waiting for its turn, or for a server that does not answer.
+        tokio::select! {
+            biased;
+            _ = progress.cancelled() => Err(Error::Cancelled),
+            result = work => result,
+        }
     }
 
     pub(crate) async fn upload(&self, upload: &mut Upload, progress: &Progress) -> Result<()> {

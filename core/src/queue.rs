@@ -840,7 +840,7 @@ impl Search {
 }
 
 /// Deeper than anything sensible. Servers that show links as folders could otherwise lead in circles.
-const DEEP: usize = 60;
+pub(crate) const DEEP: usize = 60;
 
 fn search_here(what: Vec<PathBuf>, progress: &Progress) -> Result<Search> {
     let mut search = Search::default();

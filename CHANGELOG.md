@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.4
+
+- Select several files with Ctrl and Shift, or everything at once with the box below the list
+- The right mouse button opens a menu where the mouse is. It works for everything that is selected, and on the empty part of a list
+- Deleting shows in the blue bar instead of a dialog, and you can go on working meanwhile
+- Questions about files that exist have a visible button to cancel
+- Security: limits for servers that send endless listings, and an update of the library that talks to the keyring
+
 ## 1.1.3
 
 - A button next to the search shows the newest state of the folder on the server

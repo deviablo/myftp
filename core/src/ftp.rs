@@ -12,7 +12,7 @@ use tokio::net::TcpStream;
 
 use crate::names::{to_latin1, Names};
 use crate::path::{self, check};
-use crate::sftp::LISTING;
+use crate::sftp::{LISTING, MANY};
 use crate::progress::{pump, Fault};
 use crate::tls::Checker;
 use crate::{Account, Entry, Error, Kind, Progress, Protocol, Remote, Result, Side};
@@ -102,6 +102,10 @@ impl Ftp {
             Ok(bytes)
         };
         let bytes = limited(LISTING, &mut self.broken, question).await?;
+        // Every line becomes much more than it was.
+        if bytes.iter().filter(|b| **b == b'\n').count() > MANY {
+            return Err(Error::Server("the folder never ends".into()));
+        }
         Ok(bytes.split(|b| *b == b'\n').map(|l| self.names.decode(l)).collect())
     }
 

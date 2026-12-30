@@ -724,11 +724,49 @@ async fn deleting_while_helpers_get_lost() {
     side_by_side([8_000, 12_000, 20_000, 30_000, 45_000].into_iter().map(|cut| async move {
         let place = Place::new();
         let real = sftp::start(sftp::Options::new(place.server())).await;
-        // The first two are for the key and the browser.
+        // The first two are for the key and the browser, the third is the one that deletes. All of them get lost.
         let port = cutting_proxy(real, &[u64::MAX, u64::MAX, cut, cut + 3000, cut / 2]).await;
         let s = sftp_at(place, port, &[]).await;
         heap(&s);
         delete(&s, "heap", &Progress::default()).await.unwrap();
         assert_eq!((s.place.names(), s.read("server/stays/file")), (vec!["stays".to_string()], "precious".into()));
+    })).await;
+}
+
+/// Somebody who deletes a lot wants to go on working meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn looking_around_while_deleting() {
+    let s = sftp(&[]).await;
+    heap(&s);
+    let (progress, over) = (Progress::default(), std::sync::atomic::AtomicBool::new(false));
+    let look = async {
+        while progress.done() == 0 {
+            tokio::time::sleep(Duration::from_micros(200)).await;
+        }
+        assert_eq!(s.browser.list("/stays").await.unwrap().len(), 1);
+        assert!(!over.load(std::sync::atomic::Ordering::SeqCst), "it had to wait");
+    };
+    let work = async {
+        delete(&s, "heap", &progress).await.unwrap();
+        over.store(true, std::sync::atomic::Ordering::SeqCst);
+    };
+    tokio::join!(work, look);
+    assert_eq!(s.place.names(), ["stays"]);
+}
+
+/// Whoever takes over finds folders that are gone already.
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_goes_on_after_the_first_connection_broke() {
+    side_by_side([6_000, 9_000, 12_000, 16_000, 20_000, 26_000].into_iter().map(|cut| async move {
+        let place = Place::new();
+        let real = sftp::start(sftp::Options::new(place.server())).await;
+        let port = cutting_proxy(real, &[u64::MAX, u64::MAX, cut]).await;
+        let s = sftp_at(place, port, &[]).await;
+        for n in 0..90 {
+            s.write(&format!("server/{}/{n}", ["a", "b", "c"][n % 3]), "x");
+        }
+        let what = s.browser.list("/").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(60), s.browser.remove("/", &what, &Progress::default())).await.expect("ends").unwrap_or_else(|e| panic!("cut {cut}: {e:?}"));
+        assert!(s.place.names().is_empty(), "cut {cut}");
     })).await;
 }

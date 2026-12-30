@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use futures_util::future::select;
+use futures_util::future::{select, Either};
 use tokio::sync::Notify;
 
 /// A file of the server that is open in a program.
@@ -28,6 +28,18 @@ struct Open {
     /// Ends the waiting for the next save.
     end: Notify,
 }
+
+/// Something that is being deleted.
+struct Removal {
+    side: Side,
+    at: String,
+    what: Vec<Entry>,
+    progress: Progress,
+    since: Instant,
+}
+
+/// Most things are gone before it could be read that they are being deleted.
+const PATIENCE: Duration = Duration::from_millis(300);
 
 /// Endings of programs. A name on a server is quickly read wrong, and some desktops start these right away.
 const PROGRAMS: [&str; 16] = ["appimage", "bin", "com", "deb", "desktop", "exe", "flatpak", "flatpakref", "flatpakrepo", "jar", "jnlp", "lnk", "msi", "rpm", "run", "scr"];
@@ -45,6 +57,8 @@ struct Foot {
     say: gtk::Box,
     ring: Ring,
     ring_box: gtk::Overlay,
+    /// While nobody knows how much there is to do.
+    spinner: gtk::Spinner,
     percent: gtk::Label,
     head: gtk::Label,
     sub: gtk::Label,
@@ -68,6 +82,11 @@ pub struct ServerPage {
     speed: RefCell<Speed>,
     finished: Cell<(usize, usize)>,
     open: RefCell<Vec<Rc<Open>>>,
+    removals: RefCell<Vec<Rc<Removal>>>,
+    /// One after the other, or they would get in each other's way.
+    remover: tokio::sync::Mutex<()>,
+    /// How much the last one has deleted, until something else happens.
+    removed: Cell<Option<u64>>,
     narrow: Cell<bool>,
     alive: Cell<bool>,
 }
@@ -104,6 +123,8 @@ fn foot(page: &Weak<ServerPage>, s: &Session) -> Foot {
     let ring_box = gtk::Overlay::builder().child(&ring.widget).valign(Align::Center).build();
     ring_box.add_overlay(&percent);
     say.append(&ring_box);
+    let spinner = gtk::Spinner::builder().width_request(32).height_request(32).margin_start(6).margin_end(6).valign(Align::Center).halign(Align::Start).visible(false).build();
+    say.append(&spinner);
     let words = vbox(0);
     words.set_hexpand(true);
     words.set_valign(Align::Center);
@@ -117,13 +138,13 @@ fn foot(page: &Weak<ServerPage>, s: &Session) -> Foot {
     root.append(&say);
     let buttons = hbox(8);
     let show = button(&t("Transfers"), &["glass"], on(page, |p| p.with_ui(|ui| ui.show_transfers())));
-    let stop = button(&t("Stop"), &["glass"], on(page, |p| p.session.queue.stop_all()));
+    let stop = button(&t("Stop"), &["glass"], on(page, |p| p.stop()));
     let retry = button(&t("Try again"), &["main"], on(page, |p| p.session.queue.retry_all()));
     for b in [&show, &stop, &retry] {
         buttons.append(b);
     }
     say.append(&buttons);
-    Foot { root, separator, say, ring, ring_box, percent, head, sub, show, stop, retry }
+    Foot { root, separator, say, ring, ring_box, spinner, percent, head, sub, show, stop, retry }
 }
 
 impl ServerPage {
@@ -175,7 +196,7 @@ impl ServerPage {
             page.set_can_pop(false);
             header.pack_start(&symbol("go-previous-symbolic", &t("Disconnect"), on(weak, |p| p.with_ui(|ui| ui.disconnect()))));
             Self {
-                page, session, pc_home, dragged: Default::default(), ui: Rc::downgrade(ui), pc, srv, sides, switches, banners, foot, speed: Default::default(), finished: Default::default(), open: Default::default(), narrow: Cell::new(false),
+                page, session, pc_home, dragged: Default::default(), ui: Rc::downgrade(ui), pc, srv, sides, switches, banners, foot, speed: Default::default(), finished: Default::default(), open: Default::default(), removals: Default::default(), remover: Default::default(), removed: Cell::new(None), narrow: Cell::new(false),
                 alive: Cell::new(true),
             }
         });
@@ -266,6 +287,11 @@ impl ServerPage {
     fn show_foot(&self, s: &Summary) {
         let foot = &self.foot;
         let busy = s.active > 0;
+        if s.is_busy() {
+            self.removed.take();
+        }
+        let gone = self.removals.borrow().iter().filter(|r| r.since.elapsed() >= PATIENCE).map(|r| r.progress.done()).reduce(|a, b| a + b);
+        let gone_text = |n: u64| f("{0:N0} deleted", &[&(n as usize)]);
         let part = if s.total > 0 { s.done as f64 / s.total as f64 } else { 0.0 };
         foot.ring.set(part);
         foot.percent.set_text(&text::percent(part));
@@ -281,9 +307,14 @@ impl ServerPage {
             if let Some(left) = s.total.saturating_sub(s.done).checked_div(speed) {
                 sub = format!("{sub} · {}, {}", f("{0} per second", &[&text::size(speed)]), text::left(Duration::from_secs(left)));
             }
+            if let Some(n) = gone {
+                sub = format!("{sub} · {}", gone_text(n));
+            }
             (head, sub)
         } else if s.preparing > 0 {
             (t("Getting ready"), String::new())
+        } else if let Some(n) = gone {
+            (t("Deleting"), if n > 0 { gone_text(n) } else { String::new() })
         } else if let Some((name, e)) = &s.trouble {
             (bad, retry) = (true, true);
             let head = if s.failed == 1 { t("1 file not transferred") } else { f("{0} files not transferred", &[&s.failed]) };
@@ -291,6 +322,8 @@ impl ServerPage {
         } else if s.stopped > 0 {
             retry = true;
             (t("Stopped"), f("{0} of {1} files", &[&(s.finished - s.stopped), &s.files]))
+        } else if let Some(n) = self.removed.get() {
+            (t("Deleted"), if n == 1 { t("1 item") } else { f("{0:N0} items", &[&(n as usize)]) })
         } else if s.files > 0 {
             (t("All transferred"), text::files(s.files))
         } else if self.narrow.get() {
@@ -299,6 +332,9 @@ impl ServerPage {
         } else {
             (t("Drag files to the other side"), String::new())
         };
+        let spin = gone.is_some() && !s.is_busy() && !s.lost;
+        foot.spinner.set_visible(spin);
+        foot.spinner.set_spinning(spin);
         if !busy {
             self.speed.take();
         }
@@ -310,8 +346,28 @@ impl ServerPage {
         foot.sub.set_visible(!sub.is_empty());
         if bad { foot.root.add_css_class("bad") } else { foot.root.remove_css_class("bad") }
         foot.show.set_visible(!self.session.queue.is_empty());
-        foot.stop.set_visible(s.is_busy());
+        foot.stop.set_visible(s.is_busy() || gone.is_some());
         foot.retry.set_visible(retry);
+    }
+
+    /// Everything that is shown there.
+    fn stop(&self) {
+        self.session.queue.stop_all();
+        self.stop_removing();
+    }
+
+    /// Whatever goes into a folder that is being deleted would be deleted with it. Says so, and returns whether it is.
+    fn is_going(&self, side: Side, path: &str) -> bool {
+        let below = |r: &Rc<Removal>| r.side == side && r.what.iter().any(|e| path::join(&r.at, &e.name).as_str() == path || path.strip_prefix(&path::join(&r.at, &e.name)).is_some_and(|rest| rest.starts_with('/')));
+        let going = self.removals.borrow().iter().any(below);
+        if going {
+            self.say(&t("This is just being deleted."));
+        }
+        going
+    }
+
+    fn stop_removing(&self) {
+        self.removals.borrow().iter().for_each(|r| r.progress.cancel());
     }
 
     // ---- Transferring
@@ -339,6 +395,13 @@ impl ServerPage {
     }
 
     fn order(self: &Rc<Self>, order: Order) {
+        let targets: Vec<(Side, String)> = match &order {
+            Order::Up { what, to } => what.iter().filter_map(|p| Some((Side::Server, path::join(to, p.file_name()?.to_str()?)))).collect(),
+            Order::Down { from, what, to } => what.iter().flat_map(|e| [(Side::Pc, path::join(&to.to_string_lossy(), &e.name)), (Side::Server, path::join(from, &e.name))]).collect(),
+        };
+        if targets.iter().any(|(side, path)| self.is_going(*side, path)) {
+            return;
+        }
         let (queue, page) = (self.session.queue.clone(), self.clone());
         spawn(async move {
             if let Err(e) = run(async move { queue.add(order).await }).await {
@@ -398,6 +461,9 @@ impl ServerPage {
         spawn(async move {
             let Some(name) = page.ask_name(&pane, t("New folder"), t("Name"), t("Create"), "").await else { return };
             let new = path::join(&at, &name);
+            if page.is_going(pane.side, &new) {
+                return;
+            }
             let result = match pane.side {
                 Side::Pc => local::create_folder(Path::new(&new)),
                 Side::Server => {
@@ -405,7 +471,7 @@ impl ServerPage {
                     run(async move { browser.create_folder(&new).await }).await
                 }
             };
-            page.report(&pane, result, None);
+            page.report(&pane, result);
         });
     }
 
@@ -416,6 +482,9 @@ impl ServerPage {
         spawn(async move {
             let Some(name) = page.ask_name(&pane, t("Rename"), t("New name"), t("Rename"), &old).await else { return };
             let (from, to) = (path::join(&at, &old), path::join(&at, &name));
+            if page.is_going(pane.side, &from) || page.is_going(pane.side, &to) {
+                return;
+            }
             let result = match pane.side {
                 Side::Pc => local::rename(Path::new(&from), Path::new(&to)),
                 Side::Server => {
@@ -424,15 +493,13 @@ impl ServerPage {
                 }
             };
             pane.untick();
-            page.report(&pane, result, None);
+            page.report(&pane, result);
         });
     }
 
-    fn report(&self, pane: &Rc<Pane>, result: ftp_core::Result<()>, done: Option<String>) {
-        match result {
-            Ok(()) => done.iter().for_each(|d| self.say(d)),
-            Err(Error::Cancelled) => self.say(&t("Stopped")),
-            Err(e) => self.say(&text::error(&e)),
+    fn report(&self, pane: &Rc<Pane>, result: ftp_core::Result<()>) {
+        if let Err(e) = result {
+            self.say(&text::error(&e));
         }
         pane.reload();
     }
@@ -461,31 +528,64 @@ impl ServerPage {
                     return;
                 }
             }
-            let result = if pane.side == Side::Pc {
-                let mut result = Ok(());
-                for e in &what {
-                    if let Err(e) = gio::File::for_path(path::join(&at, &e.name)).trash_future(glib::Priority::DEFAULT).await {
-                        // Never deletes for good instead: nobody was asked about that.
-                        result = Err(Error::Local(std::io::Error::other(e.message().to_string())));
-                        break;
-                    }
-                }
-                result
-            } else {
-                let (browser, progress) = (page.session.browser.clone(), Progress::default());
-                let p = progress.clone();
-                let work = run(async move { browser.remove(&at, &what, &p).await });
-                match ui.watching(&t("Deleting"), Duration::from_millis(700), || f("{0:N0} deleted", &[&(progress.done() as usize)]), work).await {
-                    Some(result) => result,
-                    None => {
-                        progress.cancel();
-                        Err(Error::Cancelled)
-                    }
-                }
-            };
+            // From here on, everybody can go on working. What is ticked next has nothing to do with this.
             pane.untick();
-            page.report(&pane, result, (pane.side == Side::Pc).then(|| t("Moved to the trash")));
+            let result = page.remove(pane.side, at.clone(), what).await;
+            match result {
+                Ok(()) if pane.side == Side::Pc => page.say(&t("Moved to the trash")),
+                Ok(()) => {}
+                Err(Error::Cancelled) => page.say(&t("Stopped")),
+                Err(e) => page.say(&text::error(&e)),
+            }
+            if pane.path() == at {
+                pane.load(at, false).await;
+            }
         });
+    }
+
+    /// Deletes, and shows it in the blue bar meanwhile.
+    async fn remove(&self, side: Side, at: String, mut what: Vec<Entry>) -> ftp_core::Result<()> {
+        // It is still in the list until it is gone.
+        what.retain(|e| !self.removals.borrow().iter().any(|r| r.side == side && r.at == at && r.what.iter().any(|x| x.name == e.name)));
+        if what.is_empty() {
+            return Ok(());
+        }
+        let removal = Rc::new(Removal { side, at, what, progress: Progress::default(), since: Instant::now() });
+        self.removals.borrow_mut().push(removal.clone());
+        self.removed.take();
+        let work = async {
+            let _turn = self.remover.lock().await;
+            let r = &removal;
+            if side == Side::Server {
+                let (browser, at, what, progress) = (self.session.browser.clone(), r.at.clone(), r.what.clone(), r.progress.clone());
+                return run(async move { browser.remove(&at, &what, &progress).await }).await;
+            }
+            for e in &r.what {
+                if r.progress.is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                // Never deletes for good instead: nobody was asked about that.
+                gio::File::for_path(path::join(&r.at, &e.name)).trash_future(glib::Priority::DEFAULT).await.map_err(|e| Error::Local(std::io::Error::other(e.message().to_string())))?;
+            }
+            Ok(())
+        };
+        let follow = async {
+            loop {
+                self.show_foot(&self.session.queue.summary());
+                glib::timeout_future(Duration::from_millis(150)).await;
+            }
+        };
+        let result = match select(std::pin::pin!(work), std::pin::pin!(follow)).await {
+            Either::Left((result, _)) => result,
+            Either::Right((never, _)) => never,
+        };
+        self.removals.borrow_mut().retain(|r| !Rc::ptr_eq(r, &removal));
+        // Files on this PC have a trash, and that has its own message.
+        if result.is_ok() && side == Side::Server {
+            self.removed.set(Some(removal.progress.done()));
+        }
+        self.show_foot(&self.session.queue.summary());
+        result
     }
 
     pub fn permissions(self: &Rc<Self>, pane: &Rc<Pane>) {
@@ -544,7 +644,7 @@ impl ServerPage {
             let (browser, path) = (page.session.browser.clone(), path::join(&at, &entry.name));
             let result = run(async move { browser.set_mode(&path, new).await }).await;
             pane.untick();
-            page.report(&pane, result, None);
+            page.report(&pane, result);
         });
     }
 
@@ -560,6 +660,9 @@ impl ServerPage {
         let [entry] = picked.as_slice() else { return };
         pane.untick();
         let path = pane.inside(&entry.name);
+        if self.is_going(pane.side, &path) {
+            return;
+        }
         let (page, name, server) = (self.clone(), visible(&entry.name), pane.side == Side::Server);
         let no_program = || t("No program was found that can open this file.");
         // Already open: the same copy again, or two versions would fight each other.
@@ -567,6 +670,10 @@ impl ServerPage {
         spawn(async move {
             if !server || known.is_some() {
                 let file = known.map_or_else(|| PathBuf::from(&path), |o| o.edit.copy().to_path_buf());
+                // It may have come from a server a moment ago.
+                if is_program(&file) {
+                    return page.say(&f("{0} is a program and cannot be edited.", &[&name]));
+                }
                 if !page.launch(&file).await {
                     page.say(&no_program());
                 }
@@ -728,6 +835,12 @@ impl ServerPage {
 
     /// Whether the page can be left, after asking if necessary.
     pub async fn may_close(self: &Rc<Self>, ok: &str) -> bool {
+        if !self.removals.borrow().is_empty() {
+            let Some(ui) = self.ui.upgrade() else { return true };
+            if !ui.ask(Question { title: t("Files are still being deleted"), text: t("What is left then stays."), ok: ok.into(), danger: true, ..Default::default() }).await {
+                return false;
+            }
+        }
         let open = self.open.borrow().clone();
         self.may_finish(&open, ok, true).await
     }
@@ -735,6 +848,7 @@ impl ServerPage {
     /// There is nobody to ask. Uploads what is missing and leaves all copies to the next start, which cleans up.
     pub async fn save(self: &Rc<Self>) {
         self.alive.set(false);
+        self.stop_removing();
         let open = self.open.borrow().clone();
         for o in open {
             let e = o.edit.clone();
@@ -744,6 +858,7 @@ impl ServerPage {
 
     pub async fn close(self: &Rc<Self>) {
         self.alive.set(false);
+        self.stop_removing();
         let open = self.open.borrow().clone();
         for o in open {
             self.finish(&o).await;

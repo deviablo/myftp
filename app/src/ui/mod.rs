@@ -311,31 +311,19 @@ impl Ui {
 
     /// Shows that something is going on until it is done. `None` if the user did not want to wait.
     pub async fn working<T>(&self, title: &str, text: &str, patience: Duration, work: impl Future<Output = T>) -> Option<T> {
-        self.watching(title, patience, || text.into(), work).await
-    }
-
-    /// The same with a text that changes while it goes on.
-    pub async fn watching<T>(&self, title: &str, patience: Duration, text: impl Fn() -> String, work: impl Future<Output = T>) -> Option<T> {
         let work = std::pin::pin!(work);
         // Most things are done before a dialog could be read.
         let work = match select(work, glib::timeout_future(patience)).await {
             Either::Left((done, _)) => return Some(done),
             Either::Right((_, work)) => work,
         };
-        let d = adw::AlertDialog::new(Some(title), Some(&text()));
+        let d = adw::AlertDialog::new(Some(title), Some(text));
         d.add_response("cancel", &t("Cancel"));
         d.set_close_response("cancel");
         d.set_extra_child(Some(&gtk::Spinner::builder().spinning(true).width_request(32).height_request(32).build()));
         // Once it is there, it stays long enough to be read instead of flashing by.
         let steady = glib::timeout_future(Duration::from_millis(600));
-        let follow = async {
-            loop {
-                glib::timeout_future(Duration::from_millis(200)).await;
-                d.set_body(&text());
-            }
-        };
-        let answer = select(choose(&d, &self.window), Box::pin(follow));
-        let result = match select(work, answer).await {
+        let result = match select(work, choose(&d, &self.window)).await {
             Either::Left((done, _)) => {
                 steady.await;
                 Some(done)
@@ -364,7 +352,7 @@ impl Ui {
         let old = text::facts(c.old.0, c.old.1);
         let there = if c.direction == Direction::Up { f("On the server: {0}", &[&old]) } else { f("On this PC: {0}", &[&old]) };
         let d = adw::AlertDialog::new(Some(&f("{0} already exists", &[&visible(&c.name)])), Some(&format!("{there}\n{}", f("New file: {0}", &[&text::facts(c.new.0, c.new.1)]))));
-        d.add_responses(&[("skip", &t("Skip")), ("both", &t("Keep both")), ("replace", &t("Replace"))]);
+        d.add_responses(&[("cancel", &t("Cancel")), ("skip", &t("Skip")), ("both", &t("Keep both")), ("replace", &t("Replace"))]);
         d.set_response_appearance("replace", adw::ResponseAppearance::Suggested);
         d.set_close_response("cancel");
         let all = gtk::CheckButton::builder().label(t("For all files")).halign(gtk::Align::Center).build();
@@ -383,7 +371,7 @@ impl Ui {
 
     async fn answer_archive(&self, files: usize, mut answer: oneshot::Sender<Option<bool>>) {
         let d = adw::AlertDialog::new(Some(&f("Upload {0:N0} files together?", &[&files])), Some(&t("Your server can take them as one archive and unpack it by itself. That is much faster.")));
-        d.add_responses(&[("single", &t("One by one")), ("archive", &t("As an archive"))]);
+        d.add_responses(&[("cancel", &t("Cancel")), ("single", &t("One by one")), ("archive", &t("As an archive"))]);
         d.set_response_appearance("archive", adw::ResponseAppearance::Suggested);
         d.set_default_response(Some("archive"));
         d.set_close_response("cancel");

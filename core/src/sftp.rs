@@ -168,13 +168,17 @@ impl Sftp {
 
     async fn read_folder(&self, handle: &SftpHandle) -> Result<Vec<(Vec<u8>, FileAttributes)>> {
         let mut found = Vec::new();
+        let mut length = 0;
         loop {
+            let seen = found.len();
             match self.sftp.readdir(handle.clone()).await {
                 Ok(name) => found.extend(name.files.into_iter().map(|f| (f.filename.as_bytes().to_vec(), f.attrs)).filter(|(n, _)| n != b"." && n != b"..")),
                 Err(SftpError::Status(s)) if s.status_code == StatusCode::Eof => return Ok(found),
                 Err(e) => return Err(map(e)),
             }
-            if found.len() > MANY {
+            length += found[seen..].iter().map(|(n, _): &(Vec<u8>, _)| n.len()).sum::<usize>();
+            // By number, and by length: a single name can be as long as a whole answer.
+            if found.len() > MANY || length > LONG {
                 return Err(Error::Server("the folder never ends".into()));
             }
         }
@@ -330,6 +334,8 @@ async fn some_at_a_time<T>(jobs: Vec<impl Future<Output = T>>) -> Vec<T> {
 
 /// More than any real folder has. A malicious server could go on until the memory is full.
 pub(crate) const MANY: usize = 1_000_000;
+/// All names of a folder together, in bytes.
+const LONG: usize = 64 * 1024 * 1024;
 pub(crate) const LISTING: Duration = Duration::from_secs(180);
 
 #[async_trait]

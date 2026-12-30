@@ -154,7 +154,10 @@ impl Home {
         o.add_overlay(&more);
         o.insert_action_group("tile", Some(&group));
         let click = gtk::GestureClick::builder().button(gtk::gdk::BUTTON_SECONDARY).build();
-        click.connect_pressed(move |_, _, _, _| more.popup());
+        let weak = o.downgrade();
+        click.connect_pressed(move |_, _, x, y| if let Some(o) = weak.upgrade() {
+            pop_up(&o, &menu, None, (x as i32, y as i32), None);
+        });
         o.add_controller(click);
         o
     }

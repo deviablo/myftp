@@ -49,7 +49,7 @@ flowboxchild { padding: 0; border-radius: 14px; }
 .pane .title { font-size: 1.1em; font-weight: 700; }
 .pane .crumbs button { padding: 3px 8px; min-height: 22px; font-weight: normal; }
 .pane .crumbs button.last { font-weight: 600; }
-.pane .actions { border-top: 1px solid alpha(currentColor, 0.1); padding: 0 8px 0 16px; }
+.pane .actions { border-top: 1px solid alpha(currentColor, 0.1); padding: 0 8px 0 14px; }
 .pane .actions button { padding: 5px 11px; }
 .drop-note { padding: 9px 18px; border-radius: 99px; background: @accent_bg_color; color: @accent_fg_color; font-weight: 600; }
 

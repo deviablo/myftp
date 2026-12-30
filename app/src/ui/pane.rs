@@ -37,6 +37,9 @@ struct Widgets {
     row: RefCell<Option<Rc<Row>>>,
 }
 
+/// What a menu offers, and what it does.
+type Item = (String, Box<dyn Fn(&Rc<ServerPage>, &Rc<Pane>)>);
+
 /// What is being dragged from one side to the other.
 pub struct Dragged {
     pub from: Side,
@@ -52,6 +55,8 @@ pub struct Pane {
     path: RefCell<String>,
     entries: RefCell<Vec<Entry>>,
     ticks: RefCell<BTreeSet<String>>,
+    /// What was clicked last. With Shift, everything from there on is ticked.
+    anchor: RefCell<Option<String>>,
     hidden: Cell<bool>,
     store: gio::ListStore,
     rows: RefCell<Vec<Rc<Row>>>,
@@ -64,6 +69,7 @@ pub struct Pane {
     finding: gtk::ToggleButton,
     narrow: Cell<bool>,
     actions: gtk::Box,
+    all: gtk::CheckButton,
     count: gtk::Label,
     title: gtk::Label,
     drop_note: gtk::Label,
@@ -137,6 +143,7 @@ impl Pane {
                     gdk::Key::Delete | gdk::Key::KP_Delete => p.with_owner(|o| o.delete(&p)),
                     gdk::Key::F2 => p.with_owner(|o| o.rename(&p)),
                     gdk::Key::BackSpace => p.up(),
+                    gdk::Key::Escape if !p.ticks.borrow().is_empty() => p.untick(),
                     gdk::Key::f if state.contains(gdk::ModifierType::CONTROL_MASK) => p.finding.set_active(true),
                     gdk::Key::a if state.contains(gdk::ModifierType::CONTROL_MASK) => p.tick_all(),
                     _ => return glib::Propagation::Proceed,
@@ -144,7 +151,17 @@ impl Pane {
                 glib::Propagation::Stop
             });
             view.add_controller(keys);
+            // Below the last row. The rows have their own.
+            let right = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+            let p = weak.clone();
+            right.connect_pressed(move |g, _, x, y| {
+                if let (Some(p), Some(w)) = (p.upgrade(), g.widget()) {
+                    g.set_state(gtk::EventSequenceState::Claimed);
+                    p.open_folder_menu(&w, x, y);
+                }
+            });
             let stack = gtk::Stack::builder().vexpand(true).build();
+            stack.add_controller(right);
             stack.add_named(&scroll(&view), Some("list"));
             stack.add_named(&gtk::Spinner::builder().spinning(true).width_request(32).height_request(32).halign(Align::Center).valign(Align::Center).build(), Some("loading"));
             stack.add_named(&nothing(&t("Folder is empty"), ""), Some("empty"));
@@ -162,6 +179,18 @@ impl Pane {
             let foot = hbox(6);
             foot.add_css_class("actions");
             foot.set_height_request(48);
+            let all = gtk::CheckButton::builder().valign(Align::Center).tooltip_text(t("Select all")).build();
+            all.update_property(&[gtk::accessible::Property::Label(&t("Select all"))]);
+            let p = weak.clone();
+            // Only when somebody uses it, not when it shows what is ticked.
+            all.connect_toggled(move |c| if let Some(p) = p.upgrade() {
+                let ticked = p.ticks.borrow().len();
+                let is_all = ticked > 0 && ticked == p.rows.borrow().len();
+                if c.is_active() != is_all {
+                    if c.is_active() { p.tick_all() } else { p.untick() }
+                }
+            });
+            foot.append(&all);
             let count = line("", &[]);
             count.set_hexpand(true);
             foot.append(&count);
@@ -191,8 +220,8 @@ impl Pane {
             }
             b.add_controller(target);
             Self {
-                root, side, owner: owner.clone(), path: RefCell::new(start), entries: Default::default(), ticks: Default::default(), hidden: Cell::new(false), store, rows: Default::default(), shown, view, stack, crumbs, crumbs_scroll,
-                search, finding, narrow: Cell::new(false), actions, count, title, drop_note, request: Cell::new(0), moved: Cell::new(None), watch: Default::default(), reload_planned: Cell::new(false),
+                root, side, owner: owner.clone(), path: RefCell::new(start), entries: Default::default(), ticks: Default::default(), anchor: Default::default(), hidden: Cell::new(false), store, rows: Default::default(), shown, view, stack, crumbs, crumbs_scroll,
+                search, finding, narrow: Cell::new(false), actions, all, count, title, drop_note, request: Cell::new(0), moved: Cell::new(None), watch: Default::default(), reload_planned: Cell::new(false),
             }
         })
     }
@@ -260,11 +289,30 @@ impl Pane {
     fn tick(self: &Rc<Self>, name: &str, on: bool) {
         let changed = if on { self.ticks.borrow_mut().insert(name.into()) } else { self.ticks.borrow_mut().remove(name) };
         if changed {
+            self.anchor.replace(Some(name.into()));
             self.ticked();
         }
     }
 
+    /// Clicked with Ctrl or Shift, as in a file manager. Folders are not opened then.
+    fn clicked_with(self: &Rc<Self>, name: &str, range: bool) {
+        let from = self.anchor.borrow().clone().filter(|_| range);
+        let names: Vec<String> = self.rows.borrow().iter().map(|r| r.entry.name.clone()).collect();
+        let place = |n: &str| names.iter().position(|x| x == n);
+        match (from.as_deref().and_then(place), place(name)) {
+            (Some(a), Some(b)) => {
+                self.ticks.borrow_mut().extend(names[a.min(b)..=a.max(b)].iter().cloned());
+                self.ticked();
+            }
+            _ => {
+                let on = range || !self.ticks.borrow().contains(name);
+                self.tick(name, on);
+            }
+        }
+    }
+
     fn only(self: &Rc<Self>, name: &str) {
+        self.anchor.replace(Some(name.into()));
         *self.ticks.borrow_mut() = BTreeSet::from([name.to_string()]);
         self.ticked();
     }
@@ -284,9 +332,13 @@ impl Pane {
             }
         }
         let n = self.ticks.borrow().len();
+        let all = self.rows.borrow().len();
+        self.all.set_sensitive(all > 0);
+        self.all.set_active(n > 0 && n == all);
+        self.all.set_inconsistent(n > 0 && n < all);
         self.actions.set_visible(n > 0);
         self.count.set_css_classes(if n > 0 { &["heading"] } else { &["caption", "dim-label"] });
-        self.count.set_text(&match (n, self.rows.borrow().len()) {
+        self.count.set_text(&match (n, all) {
             (0, 0) => String::new(),
             (0, 1) => t("1 item"),
             (0, all) => f("{0:N0} items", &[&all]),
@@ -396,6 +448,7 @@ impl Pane {
                 if moved {
                     self.path.replace(to);
                     self.ticks.borrow_mut().clear();
+                    self.anchor.take();
                     self.search.set_text("");
                     self.moved.set(Some(Instant::now()));
                 }
@@ -506,47 +559,72 @@ impl Pane {
         self.show_ticks();
     }
 
-    fn open_menu(self: &Rc<Self>, w: &Widgets) {
+    /// For a row, and for everything that is ticked if the row is. `at`: where the mouse is, otherwise it opens at the button.
+    fn open_menu(self: &Rc<Self>, w: &Widgets, at: Option<(f64, f64)>) {
         let Some(row) = w.row.borrow().clone() else { return };
-        let Some(owner) = self.owner.upgrade() else { return };
         let e = &row.entry;
-        self.only(&e.name);
+        if !self.ticks.borrow().contains(&e.name) {
+            self.only(&e.name);
+        }
+        let picked = self.picked();
+        let one = picked.len() == 1;
+        let mut first: Vec<Item> = Vec::new();
+        if one && e.kind == Kind::Folder {
+            let name = e.name.clone();
+            first.push((t("Open"), Box::new(move |_, p| p.go(p.inside(&name)))));
+        }
+        if picked.iter().any(|e| e.kind != Kind::Other) {
+            first.push((copy_word(self.side), Box::new(|o, p| o.copy_picked(p))));
+        }
+        if one && e.kind == Kind::File {
+            first.push((t("Edit"), Box::new(|o, p| o.edit(p))));
+        }
+        if one {
+            first.push((t("Rename"), Box::new(|o, p| o.rename(p))));
+        }
+        if one && self.side == Side::Server && e.link.is_none() {
+            first.push((t("Permissions"), Box::new(|o, p| o.permissions(p))));
+        }
+        let last: Vec<Item> = vec![(t("Delete"), Box::new(|o, p| o.delete(p)))];
+        match at {
+            Some((x, y)) => self.offer(vec![first, last], &w.root, Some((x, y))),
+            None => self.offer(vec![first, last], &w.more, None),
+        }
+    }
+
+    /// Where there is no row.
+    fn open_folder_menu(self: &Rc<Self>, on: &gtk::Widget, x: f64, y: f64) {
+        let mut items: Vec<Item> = vec![(t("New folder"), Box::new(|o, p| o.new_folder(p))), (t("Refresh"), Box::new(|_, p| p.reload()))];
+        if !self.rows.borrow().is_empty() {
+            items.push((t("Select all"), Box::new(|_, p| p.tick_all())));
+        }
+        self.offer(vec![items], on, Some((x, y)));
+    }
+
+    fn offer(self: &Rc<Self>, sections: Vec<Vec<Item>>, on: &impl IsA<gtk::Widget>, at: Option<(f64, f64)>) {
         let menu = gio::Menu::new();
-        let (first, last) = (gio::Menu::new(), gio::Menu::new());
         let group = gio::SimpleActionGroup::new();
-        let add = |m: &gio::Menu, name: &str, text: String, run: fn(&Rc<ServerPage>, &Rc<Pane>)| {
-            m.append(Some(&text), Some(&format!("row.{name}")));
-            let a = gio::SimpleAction::new(name, None);
-            let (o, p) = (Rc::downgrade(&owner), Rc::downgrade(self));
-            a.connect_activate(move |_, _| {
-                if let (Some(o), Some(p)) = (o.upgrade(), p.upgrade()) {
-                    run(&o, &p)
-                }
-            });
-            group.add_action(&a);
-        };
-        if e.kind != Kind::Other {
-            add(&first, "copy", copy_word(self.side), |o, p| o.copy_picked(p));
+        let mut n = 0;
+        for items in sections {
+            let section = gio::Menu::new();
+            for (text, run) in items {
+                section.append(Some(&text), Some(&format!("row.{n}")));
+                let a = gio::SimpleAction::new(&n.to_string(), None);
+                let p = Rc::downgrade(self);
+                a.connect_activate(move |_, _| {
+                    if let Some(p) = p.upgrade() {
+                        p.with_owner(|o| run(o, &p));
+                    }
+                });
+                group.add_action(&a);
+                n += 1;
+            }
+            menu.append_section(None, &section);
         }
-        if e.kind == Kind::File {
-            add(&first, "edit", t("Edit"), |o, p| o.edit(p));
-        }
-        add(&first, "rename", t("Rename"), |o, p| o.rename(p));
-        if self.side == Side::Server && e.link.is_none() {
-            add(&first, "rights", t("Permissions"), |o, p| o.permissions(p));
-        }
-        add(&last, "delete", t("Delete"), |o, p| o.delete(p));
-        menu.append_section(None, &first);
-        menu.append_section(None, &last);
-        let popover = gtk::PopoverMenu::from_model(Some(&menu));
-        popover.insert_action_group("row", Some(&group));
-        popover.set_parent(&w.more);
-        popover.connect_closed(|p| {
-            // The action still needs it.
-            let p = p.clone();
-            glib::idle_add_local_once(move || p.unparent());
-        });
-        popover.popup();
+        // Not in the row: that may get another place, or go, while the menu is open.
+        let (x, y) = at.unwrap_or_default();
+        let Some(p) = on.compute_point(&self.root, &gtk::graphene::Point::new(x as f32, y as f32)) else { return };
+        pop_up(&self.root, &menu, Some(&group), (p.x() as i32, p.y() as i32), at.is_none().then(|| (on.width(), on.height())));
     }
 
     /// Whether something that is being dragged can be dropped here, and into which folder.
@@ -617,6 +695,19 @@ fn factory(pane: &Weak<Pane>, shown: &Rc<RefCell<HashMap<gtk::ListItem, Rc<Widge
             row: RefCell::new(None),
         });
         w.root.set_height_request(40);
+        // Only if it tells more than what can be read anyway.
+        w.title.set_has_tooltip(true);
+        let me = Rc::downgrade(&w);
+        w.title.connect_query_tooltip(move |l, _, _, _, tip| {
+            let Some(row) = me.upgrade().and_then(|w| w.row.borrow().clone()) else { return false };
+            let text = match &row.entry.link {
+                Some(to) if !to.is_empty() => f("{0}, link to {1}", &[&visible(&row.entry.name), &visible(to)]),
+                _ if l.layout().is_ellipsized() => visible(&row.entry.name),
+                _ => return false,
+            };
+            tip.set_text(Some(&text));
+            true
+        });
         let names = vbox(0);
         names.set_hexpand(true);
         names.set_valign(Align::Center);
@@ -635,21 +726,32 @@ fn factory(pane: &Weak<Pane>, shown: &Rc<RefCell<HashMap<gtk::ListItem, Rc<Widge
         let (me, pane) = (Rc::downgrade(&w), p.clone());
         w.more.connect_clicked(move |_| {
             if let (Some(p), Some(w)) = (pane.upgrade(), me.upgrade()) {
-                p.open_menu(&w);
+                p.open_menu(&w, None);
             }
         });
         let right = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
         let (me, pane) = (Rc::downgrade(&w), p.clone());
-        right.connect_pressed(move |_, _, _, _| {
+        right.connect_pressed(move |g, _, x, y| {
             if let (Some(p), Some(w)) = (pane.upgrade(), me.upgrade()) {
-                p.open_menu(&w);
+                g.set_state(gtk::EventSequenceState::Claimed);
+                p.open_menu(&w, Some((x, y)));
             }
         });
         w.root.add_controller(right);
         let double = gtk::GestureClick::builder().button(gdk::BUTTON_PRIMARY).propagation_phase(gtk::PropagationPhase::Capture).build();
         let (me, pane) = (Rc::downgrade(&w), p.clone());
-        double.connect_pressed(move |_, n, _, _| {
+        double.connect_pressed(move |g, n, _, _| {
             let (Some(p), Some(e)) = (pane.upgrade(), entry(&me)) else { return };
+            let keys = g.current_event_state();
+            let range = keys.contains(gdk::ModifierType::SHIFT_MASK);
+            if range || keys.contains(gdk::ModifierType::CONTROL_MASK) {
+                // Neither the row nor its tick shall see this click as well.
+                g.set_state(gtk::EventSequenceState::Claimed);
+                if !p.just_moved() {
+                    p.clicked_with(&e.name, range);
+                }
+                return;
+            }
             if n == 2 && e.kind == Kind::File && !p.just_moved() {
                 let (at, to) = (p.path(), p.owner.upgrade().map(|o| o.other(&p).path()).unwrap_or_default());
                 // Both clicks have also changed the tick. That should be over first.
@@ -682,10 +784,18 @@ fn factory(pane: &Weak<Pane>, shown: &Rc<RefCell<HashMap<gtk::ListItem, Rc<Widge
             owner.dragged.replace(Some(Dragged { from: p.side, at: p.path(), what }));
             Some(content)
         });
-        let me = Rc::downgrade(&w);
-        drag.connect_drag_begin(move |source, _| {
-            if let Some(w) = me.upgrade() {
-                source.set_icon(Some(&gtk::WidgetPaintable::new(Some(&w.title))), 0, 0);
+        let pane = p.clone();
+        drag.connect_drag_begin(move |_, drag| {
+            let Some(o) = pane.upgrade().and_then(|p| p.owner.upgrade()) else { return };
+            let text = match o.dragged.borrow().as_ref().map(|d| d.what.as_slice()) {
+                Some([one]) => visible(&one.name),
+                Some(all) => f("{0:N0} items", &[&all.len()]),
+                None => return,
+            };
+            let l = line(&text, &["drop-note"]);
+            l.set_max_width_chars(30);
+            if let Ok(icon) = gtk::DragIcon::for_drag(drag).downcast::<gtk::DragIcon>() {
+                icon.set_child(Some(&l));
             }
         });
         let pane = p.clone();
@@ -722,10 +832,6 @@ fn factory(pane: &Weak<Pane>, shown: &Rc<RefCell<HashMap<gtk::ListItem, Rc<Widge
         w.icon.set_css_classes(&[if folder { "folder" } else { "dim-label" }]);
         if folder { w.root.add_css_class("into") } else { w.root.remove_css_class("into") }
         w.title.set_text(&visible(&e.name));
-        w.title.set_tooltip_text(Some(&match &e.link {
-            Some(to) if !to.is_empty() => f("{0}, link to {1}", &[&visible(&e.name), &visible(to)]),
-            _ => visible(&e.name),
-        }));
         w.facts.set_text(&row.facts);
         w.facts.set_visible(!row.facts.is_empty());
         w.row.replace(Some(row));
