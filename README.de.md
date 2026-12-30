@@ -13,7 +13,7 @@ Ein einfacher FTP-Client für Linux: links dein PC, rechts der Server. Er sprich
 
 Unsicher, wie es weitergeht? Siehe [Installieren](#installieren).
 
-![Dateien auf beiden Seiten](data/screenshots/server.png)
+![Dateien auf beiden Seiten](data/screenshots/server.de.png)
 
 ## Was er kann
 
