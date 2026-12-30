@@ -6,6 +6,7 @@
 - Drag files into another folder on the same side, or onto the path above the list, to move them there. With a way back
 - Sorts by name, date or size
 - The time a file was last changed is kept when it is transferred, if the server allows it
+- Deleting goes on reliably after the connection was lost in the middle of it
 
 ## 1.1.4
 

@@ -61,6 +61,9 @@ struct Job<'a> {
     quick: bool,
     /// How deep the folder is where it begins.
     depth: usize,
+    /// Somebody else has begun. The server may still be busy with what the lost connection had asked for, so anything can
+    /// vanish at any time, also what was only just listed.
+    begun: bool,
 }
 
 /// Deletes entries of a listing of `folder`. With a `connector`, further connections help if there is much to do.
@@ -71,8 +74,7 @@ pub(crate) async fn remove_all(remote: &mut dyn Remote, connector: Option<&Arc<C
     }
     let mut state = State { folders: Vec::new(), pile: Vec::new(), hard: Vec::new(), alone: false, helpers: 0, busy: 0, gone: if again { progress.done() } else { 0 }, failed: None };
     state.found(None, folder, entries);
-    state.pile.iter_mut().for_each(|(_, a)| *a = again);
-    let job = Job { state: Mutex::new(state), changed: Notify::new(), progress, quick: remote.protocol() == Protocol::Sftp, depth: folder.matches('/').count() };
+    let job = Job { state: Mutex::new(state), changed: Notify::new(), progress, quick: remote.protocol() == Protocol::Sftp, depth: folder.matches('/').count(), begun: again };
     let helpers = async {
         if let Some(connector) = connector {
             let help = || job.help(connector);
@@ -196,6 +198,7 @@ impl Job<'_> {
                 Some(Some((next, s.alone)))
             }).await;
             let Some(((task, again), alone)) = next else { return Ok(()) };
+            let again = again || self.begun;
             let result = self.perform(remote, &task, again, alone).await;
             let lost = matches!(&result, Err(e) if e.is_transient());
             self.change(|s| {
@@ -269,7 +272,17 @@ impl Job<'_> {
                         return Ok(());
                     }
                 }
-                let entries = remote.list(&path).await?;
+                let entries = match remote.list(&path).await {
+                    // It went just now.
+                    Err(Error::NotFound) if again && alone => {
+                        self.change(|s| {
+                            let above = above(s);
+                            s.done(above);
+                        });
+                        return Ok(());
+                    }
+                    result => result?,
+                };
                 // A server could always show one more folder inside.
                 if path.matches('/').count() > self.depth + DEEP || self.state.lock().unwrap().folders.len() > MANY {
                     self.change(|s| s.failed = Some(Error::Server("the folders lead in circles".into())));
