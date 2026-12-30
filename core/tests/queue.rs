@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::*;
-use ftp_core::*;
+use ftp_core::{Result, *};
 use tokio::runtime::Handle;
 
 /// Answers questions from a list, and notes what was asked.
@@ -636,4 +636,99 @@ async fn stopping_an_archive() {
     assert!(s.queue.jobs().iter().all(|j| matches!(j.state, State::Done)), "{:?}", s.states());
     assert_eq!(names(&s.place.server().join("site/3")).len(), 100);
     tokio::time::timeout(Duration::from_secs(10), s.queue.finish()).await.unwrap();
+}
+
+// ---- Deleting
+
+fn heap(s: &Setup) -> usize {
+    let mut all = 0;
+    for a in 0..12 {
+        for b in 0..5 {
+            for n in 0..9 {
+                s.write(&format!("server/heap/{a}/{b}/{n}"), "x");
+                all += 1;
+            }
+            all += 1;
+        }
+        all += 1;
+    }
+    for n in 0..300 {
+        s.write(&format!("server/heap/f{n}"), "x");
+    }
+    s.write("server/stays/file", "precious");
+    std::os::unix::fs::symlink("../../stays", s.place.server().join("heap/3/link")).unwrap();
+    std::fs::create_dir(s.place.server().join("heap/empty")).unwrap();
+    all + 300 + 1 + 1 + 1
+}
+
+async fn delete(s: &Setup, name: &str, progress: &Progress) -> Result<()> {
+    let what: Vec<_> = s.browser.list("/").await.unwrap().into_iter().filter(|e| e.name == name).collect();
+    assert_eq!(what.len(), 1);
+    tokio::time::timeout(Duration::from_secs(60), s.browser.remove("/", &what, progress)).await.expect("comes to an end")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_lot() {
+    let place = Place::new();
+    let port = modern_ftp::plain(place.server()).await;
+    let connector = Connector::new(account(Protocol::Ftp, port), place.trust.clone());
+    for s in [sftp(&[]).await, with_connector(place, connector, &[]).await] {
+        let all = heap(&s);
+        let progress = Progress::default();
+        delete(&s, "heap", &progress).await.unwrap();
+        assert_eq!((progress.done() as usize, s.place.names(), s.read("server/stays/file")), (all, vec!["stays".to_string()], "precious".into()));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_with_trouble() {
+    use std::os::unix::fs::PermissionsExt;
+    // Something in the middle cannot be deleted.
+    let s = sftp(&[]).await;
+    heap(&s);
+    let locked = s.place.server().join("heap/7/2");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    assert!(matches!(delete(&s, "heap", &Progress::default()).await, Err(Error::PermissionDenied)));
+    assert!(locked.join("8").exists() && s.place.server().join("stays/file").exists());
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    delete(&s, "heap", &Progress::default()).await.unwrap();
+
+    // Called off
+    heap(&s);
+    let progress = Progress::default();
+    let stop = async {
+        while progress.done() < 20 {
+            tokio::time::sleep(Duration::from_micros(200)).await;
+        }
+        progress.cancel();
+    };
+    let (result, ()) = tokio::join!(delete(&s, "heap", &progress), stop);
+    assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+    assert!(s.place.server().join("heap").exists());
+
+    // Only one connection is allowed.
+    let place = Place::new();
+    let options = sftp::Options::new(place.server());
+    let logins = options.logins.clone();
+    let port = sftp::start(options).await;
+    let s = sftp_at(place, port, &[]).await;
+    heap(&s);
+    s.browser.connect().await.unwrap();
+    logins.store(0, std::sync::atomic::Ordering::SeqCst);
+    delete(&s, "heap", &Progress::default()).await.unwrap();
+    assert_eq!(s.place.names(), ["stays"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_while_helpers_get_lost() {
+    side_by_side([8_000, 12_000, 20_000, 30_000, 45_000].into_iter().map(|cut| async move {
+        let place = Place::new();
+        let real = sftp::start(sftp::Options::new(place.server())).await;
+        // The first two are for the key and the browser.
+        let port = cutting_proxy(real, &[u64::MAX, u64::MAX, cut, cut + 3000, cut / 2]).await;
+        let s = sftp_at(place, port, &[]).await;
+        heap(&s);
+        delete(&s, "heap", &Progress::default()).await.unwrap();
+        assert_eq!((s.place.names(), s.read("server/stays/file")), (vec!["stays".to_string()], "precious".into()));
+    })).await;
 }

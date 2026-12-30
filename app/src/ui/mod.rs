@@ -311,19 +311,31 @@ impl Ui {
 
     /// Shows that something is going on until it is done. `None` if the user did not want to wait.
     pub async fn working<T>(&self, title: &str, text: &str, patience: Duration, work: impl Future<Output = T>) -> Option<T> {
+        self.watching(title, patience, || text.into(), work).await
+    }
+
+    /// The same with a text that changes while it goes on.
+    pub async fn watching<T>(&self, title: &str, patience: Duration, text: impl Fn() -> String, work: impl Future<Output = T>) -> Option<T> {
         let work = std::pin::pin!(work);
         // Most things are done before a dialog could be read.
         let work = match select(work, glib::timeout_future(patience)).await {
             Either::Left((done, _)) => return Some(done),
             Either::Right((_, work)) => work,
         };
-        let d = adw::AlertDialog::new(Some(title), Some(text));
+        let d = adw::AlertDialog::new(Some(title), Some(&text()));
         d.add_response("cancel", &t("Cancel"));
         d.set_close_response("cancel");
         d.set_extra_child(Some(&gtk::Spinner::builder().spinning(true).width_request(32).height_request(32).build()));
         // Once it is there, it stays long enough to be read instead of flashing by.
         let steady = glib::timeout_future(Duration::from_millis(600));
-        let result = match select(work, choose(&d, &self.window)).await {
+        let follow = async {
+            loop {
+                glib::timeout_future(Duration::from_millis(200)).await;
+                d.set_body(&text());
+            }
+        };
+        let answer = select(choose(&d, &self.window), Box::pin(follow));
+        let result = match select(work, answer).await {
             Either::Left((done, _)) => {
                 steady.await;
                 Some(done)

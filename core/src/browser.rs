@@ -3,7 +3,8 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{Mutex, MutexGuard};
 
-use crate::{pack, remove_tree, Connector, Entry, Line, Progress, Protocol, Result, Upload};
+use crate::tree::remove_all;
+use crate::{pack, Connector, Entry, Line, Progress, Protocol, Result, Upload};
 
 /// The connection somebody is looking through. It comes back by itself, and can be used from several places,
 /// one after the other. Transfers have their own, so that looking around never has to wait for them.
@@ -84,17 +85,11 @@ impl Browser {
         once!(self, set_mode(path, mode))
     }
 
-    /// Deletes entries of a listing of `folder` with everything in them. `progress` counts across all of them.
+    /// Deletes entries of a listing of `folder` with everything in them, if there are many over several connections. `progress` counts across all of them.
     pub async fn remove(&self, folder: &str, entries: &[Entry], progress: &Progress) -> Result<()> {
         let mut open = self.ready().await?;
-        for entry in entries {
-            let before = progress.done();
-            let one = progress.sharing_cancel();
-            let result = remove_tree(open.line.remote().await?, folder, entry, &one).await;
-            progress.set(before + one.done());
-            open.settle(result)?;
-        }
-        Ok(())
+        let result = remove_all(open.line.remote().await?, Some(&self.connector), folder, entries, progress).await;
+        open.settle(result)
     }
 
     pub(crate) async fn upload(&self, upload: &mut Upload, progress: &Progress) -> Result<()> {

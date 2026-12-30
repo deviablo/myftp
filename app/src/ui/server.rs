@@ -475,7 +475,7 @@ impl ServerPage {
                 let (browser, progress) = (page.session.browser.clone(), Progress::default());
                 let p = progress.clone();
                 let work = run(async move { browser.remove(&at, &what, &p).await });
-                match ui.working(&t("Deleting"), "", Duration::from_millis(700), work).await {
+                match ui.watching(&t("Deleting"), Duration::from_millis(700), || f("{0:N0} deleted", &[&(progress.done() as usize)]), work).await {
                     Some(result) => result,
                     None => {
                         progress.cancel();

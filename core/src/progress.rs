@@ -27,11 +27,6 @@ impl Progress {
         self.cancel.is_cancelled()
     }
 
-    /// Counts for itself, but stops together with this one.
-    pub(crate) fn sharing_cancel(&self) -> Progress {
-        Progress { done: Default::default(), cancel: self.cancel.clone() }
-    }
-
     pub(crate) async fn cancelled(&self) {
         self.cancel.cancelled().await
     }

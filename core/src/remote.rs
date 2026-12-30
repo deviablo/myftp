@@ -36,6 +36,17 @@ pub trait Remote: Send {
     async fn replace(&mut self, from: &str, to: &str) -> Result<()>;
     /// Also deletes links, and only the link itself.
     async fn remove_file(&mut self, path: &str) -> Result<()>;
+    /// Many files, with one result for each in the same order. Stops at the first that fails if they go one by one.
+    async fn remove_files(&mut self, paths: &[String]) -> Vec<Result<()>> {
+        let mut results = Vec::with_capacity(paths.len());
+        for path in paths {
+            results.push(self.remove_file(path).await);
+            if matches!(results.last(), Some(Err(_))) {
+                break;
+            }
+        }
+        results
+    }
     /// Only empty folders.
     async fn remove_folder(&mut self, path: &str) -> Result<()>;
     async fn set_mode(&mut self, path: &str, mode: u32) -> Result<()>;

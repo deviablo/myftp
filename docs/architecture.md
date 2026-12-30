@@ -33,7 +33,7 @@ The project has two parts. `core` talks to servers and knows no user interface. 
 - **Resuming** starts at the last byte the server has confirmed, and only if size and time of the source are still the same. Otherwise it begins again.
 - **Several at once:** each connection has its own file, and two files for the same place come one after the other. Further connections sign in one at a time and before they take on a file, so a server that refuses them costs nothing.
 - **Archives** are never stored. They are unpacked while they arrive, into a hidden folder that only the user can read, with numbers instead of names. When all sizes are right, each file moves to its place in one step. What does not work goes the usual way.
-- **Deleting** looks at each folder again right before it is emptied. Links are deleted, not followed.
+- **Deleting** looks at each folder again right before it is emptied. Links are deleted, not followed. Over SFTP many files go at once on one connection; if there is a lot to do, up to three more connections help. The first error stops all of them.
 - **Editing:** before each upload the app compares the file on the server with what it was. If somebody else has changed it, it asks. Changes that cannot be uploaded are never deleted: they are moved to the folder “My FTP” in the documents, also after a crash.
 - **Names from a server** are never used as a path. A name with a slash, `..` or an empty one is refused.
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.2
+
+- Deletes folders with many files much faster, and shows how many are gone
+
 ## 1.1.1
 
 - Transfers up to four files at the same time. If a server allows fewer connections, the app makes do with those

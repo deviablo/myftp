@@ -8,8 +8,8 @@ A simple FTP client for Linux: your PC on the left, the server on the right. It 
 
 | Your system | File |
 | --- | --- |
-| Ubuntu, Linux Mint, Pop!_OS, Debian | **[Download .deb](https://github.com/deviablo/myftp/releases/download/v1.1.1/my-ftp_1.1.1_amd64.deb)** |
-| Fedora, openSUSE | **[Download .rpm](https://github.com/deviablo/myftp/releases/download/v1.1.1/my-ftp-1.1.1-1.x86_64.rpm)** |
+| Ubuntu, Linux Mint, Pop!_OS, Debian | **[Download .deb](https://github.com/deviablo/myftp/releases/download/v1.1.2/my-ftp_1.1.2_amd64.deb)** |
+| Fedora, openSUSE | **[Download .rpm](https://github.com/deviablo/myftp/releases/download/v1.1.2/my-ftp-1.1.2-1.x86_64.rpm)** |
 
 Not sure how to go on? See [Installing](#installing).
 
@@ -37,9 +37,9 @@ Requires GTK 4.14 and libadwaita 1.5, for example Ubuntu 24.04, Debian 13, Fedor
 2. Open the file with a double click and choose “Install”. If that does not work, open a terminal and run the command for your system:
 
 ```sh
-sudo apt install ~/Downloads/my-ftp_1.1.1_amd64.deb         # Ubuntu, Linux Mint, Pop!_OS, Debian
-sudo dnf install ~/Downloads/my-ftp-1.1.1-1.x86_64.rpm      # Fedora
-sudo zypper install --allow-unsigned-rpm ~/Downloads/my-ftp-1.1.1-1.x86_64.rpm  # openSUSE
+sudo apt install ~/Downloads/my-ftp_1.1.2_amd64.deb         # Ubuntu, Linux Mint, Pop!_OS, Debian
+sudo dnf install ~/Downloads/my-ftp-1.1.2-1.x86_64.rpm      # Fedora
+sudo zypper install --allow-unsigned-rpm ~/Downloads/my-ftp-1.1.2-1.x86_64.rpm  # openSUSE
 ```
 
 3. Open “My FTP” from the app menu.

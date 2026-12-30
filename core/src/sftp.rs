@@ -418,6 +418,11 @@ impl Remote for Sftp {
         self.sftp.remove(self.raw(path)?).await.map(drop).map_err(map)
     }
 
+    async fn remove_files(&mut self, paths: &[String]) -> Vec<Result<()>> {
+        let me = &*self;
+        some_at_a_time(paths.iter().map(|p| async move { me.sftp.remove(me.raw(p)?).await.map(drop).map_err(map) }).collect()).await
+    }
+
     async fn remove_folder(&mut self, path: &str) -> Result<()> {
         self.sftp.rmdir(self.raw(path)?).await.map(drop).map_err(map)
     }

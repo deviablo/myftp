@@ -205,6 +205,7 @@
   "unknown": "inconnu",
   "unusable name": "nom inutilisable",
   "waiting": "en attente",
+  "{0:N0} deleted": "{0:N0} supprimés",
   "{0:N0} files": "{0:N0} fichiers",
   "{0:N0} items": "{0:N0} éléments",
   "{0} already exists": "{0} existe déjà",
