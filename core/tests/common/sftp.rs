@@ -6,14 +6,16 @@ use std::io::ErrorKind;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{Auth, ChannelOpenHandle, Msg, Response, Server as _, Session, VerifiedPublicKey};
-use russh::{Channel, ChannelId, MethodKind, MethodSet};
+use russh::{Channel, ChannelId, ChannelMsg, MethodKind, MethodSet};
 use russh_sftp::protocol::{Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Packet, SftpHandle, SftpString, Status, StatusCode, Version};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use super::{PASSWORD, USER};
@@ -37,12 +39,16 @@ pub struct Options {
     pub fail_write: Arc<AtomicU64>,
     /// So many entries for the folder itself in every listing.
     pub dots: usize,
+    /// Runs commands. Gets each one with the folders as they really are, and may change it.
+    pub shell: Option<Arc<dyn Fn(String) -> String + Send + Sync>>,
+    /// So many may still sign in.
+    pub logins: Arc<AtomicU64>,
 }
 
 impl Options {
     pub fn new(root: PathBuf) -> Options {
         let keys = vec![new_key(Algorithm::Ed25519)];
-        Options { root, keys, allowed_key: None, interactive_only: false, posix_rename: true, room: None, tells_room: true, no_new_files: false, no_renaming: false, fail_write: Arc::new(AtomicU64::new(0)), dots: 0 }
+        Options { root, keys, allowed_key: None, interactive_only: false, posix_rename: true, room: None, tells_room: true, no_new_files: false, no_renaming: false, fail_write: Arc::new(AtomicU64::new(0)), dots: 0, shell: None, logins: Arc::new(AtomicU64::new(u64::MAX)) }
     }
 }
 
@@ -84,7 +90,8 @@ impl russh::server::Handler for Ssh {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, russh::Error> {
-        Ok(verdict(!self.options.interactive_only && user == USER && password == PASSWORD))
+        let room = self.options.logins.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok();
+        Ok(verdict(room && !self.options.interactive_only && user == USER && password == PASSWORD))
     }
 
     async fn auth_publickey(&mut self, user: &str, key: VerifiedPublicKey<'_>) -> Result<Auth, russh::Error> {
@@ -94,13 +101,46 @@ impl russh::server::Handler for Ssh {
     async fn auth_keyboard_interactive<'a>(&'a mut self, user: &str, _: &str, response: Option<Response<'a>>) -> Result<Auth, russh::Error> {
         Ok(match response {
             None => Auth::Partial { name: "".into(), instructions: "".into(), prompts: vec![("Password: ".into(), false)].into() },
-            Some(mut answers) => verdict(user == USER && answers.next().is_some_and(|a| a.as_ref() == PASSWORD.as_bytes())),
+            Some(mut answers) => verdict(self.options.logins.load(Ordering::SeqCst) > 0 && user == USER && answers.next().is_some_and(|a| a.as_ref() == PASSWORD.as_bytes())),
         })
     }
 
     async fn channel_open_session(&mut self, channel: Channel<Msg>, reply: ChannelOpenHandle, _: &mut Session) -> Result<(), russh::Error> {
         self.channels.insert(channel.id(), channel);
         reply.accept().await;
+        Ok(())
+    }
+
+    async fn exec_request(&mut self, id: ChannelId, command: &[u8], session: &mut Session) -> Result<(), russh::Error> {
+        let Some(shell) = &self.options.shell else { return session.channel_failure(id) };
+        // This server shows its folder as "/", so the paths have to fit.
+        let command = String::from_utf8(command.to_vec()).unwrap().replace("-C '/", &format!("-C '{}/", self.options.root.display()));
+        let channel = self.channels.remove(&id).unwrap();
+        session.channel_success(id)?;
+        let mut child = tokio::process::Command::new("sh").arg("-c").arg(shell(command)).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+        let (mut read, write) = channel.split();
+        tokio::spawn(async move {
+            let (mut stdin, mut stderr) = (child.stdin.take(), child.stderr.take().unwrap());
+            loop {
+                tokio::select! {
+                    m = read.wait() => match m {
+                        Some(ChannelMsg::Data { data }) => if let Some(i) = &mut stdin { let _ = i.write_all(&data).await; },
+                        Some(ChannelMsg::Eof) => stdin = None,
+                        None | Some(ChannelMsg::Close) => return,
+                        _ => {}
+                    },
+                    end = child.wait() => {
+                        let mut words = Vec::new();
+                        let _ = stderr.read_to_end(&mut words).await;
+                        let _ = write.extended_data_bytes(1, words).await;
+                        let _ = write.exit_status(end.unwrap().code().unwrap_or(255) as u32).await;
+                        let _ = write.eof().await;
+                        let _ = write.close().await;
+                        return;
+                    }
+                }
+            }
+        });
         Ok(())
     }
 

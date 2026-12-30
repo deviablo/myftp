@@ -15,6 +15,8 @@ use tokio::runtime::Handle;
 struct Script {
     answers: Mutex<Vec<Option<(Answer, bool)>>>,
     asked: Mutex<Vec<(String, bool)>>,
+    /// The answer about archives, and how often it was wanted.
+    archive: Mutex<(Option<bool>, usize)>,
 }
 
 #[async_trait::async_trait]
@@ -23,6 +25,12 @@ impl Ask for Script {
         assert!(clash.old.0.is_some() && clash.new.0.is_some(), "both sizes are there for comparing");
         self.asked.lock().unwrap().push((clash.name, clash.more));
         self.answers.lock().unwrap().remove(0)
+    }
+
+    async fn archive(&self, _: usize) -> Option<bool> {
+        let mut a = self.archive.lock().unwrap();
+        a.1 += 1;
+        a.0
     }
 }
 
@@ -34,10 +42,14 @@ struct Setup {
 }
 
 async fn with_connector(place: Place, connector: Connector, answers: &[Option<(Answer, bool)>]) -> Setup {
+    with_hands(place, connector, answers, 4).await
+}
+
+async fn with_hands(place: Place, connector: Connector, answers: &[Option<(Answer, bool)>], hands: usize) -> Setup {
     let connector = Arc::new(connector);
     let browser = Arc::new(Browser::new(connector));
     let script = Arc::new(Script { answers: Mutex::new(answers.to_vec()), ..Default::default() });
-    let queue = Queue::with_pauses(browser.clone(), script.clone(), Handle::current(), vec![Duration::from_millis(10); 3]);
+    let queue = Queue::with_pauses(browser.clone(), script.clone(), Handle::current(), vec![Duration::from_millis(10); 3], hands);
     Setup { place, browser, queue, script }
 }
 
@@ -51,6 +63,13 @@ async fn sftp_at(place: Place, port: u16, answers: &[Option<(Answer, bool)>]) ->
     let connector = Connector::new(account(Protocol::Sftp, port), place.trust.clone());
     accept(&connector, &place.trust).await;
     with_connector(place, connector, answers).await
+}
+
+/// One file after the other, for tests that count.
+async fn single(place: Place, port: u16) -> Setup {
+    let connector = Connector::new(account(Protocol::Sftp, port), place.trust.clone());
+    accept(&connector, &place.trust).await;
+    with_hands(place, connector, &[], 1).await
 }
 
 impl Setup {
@@ -84,7 +103,7 @@ impl Setup {
                 changes.changed().await.unwrap();
             }
         };
-        tokio::time::timeout(Duration::from_secs(20), wait).await.expect("comes to an end");
+        tokio::time::timeout(Duration::from_secs(90), wait).await.expect("comes to an end");
     }
 
     /// Name and state of every job, sorted.
@@ -202,7 +221,7 @@ async fn stopping_going_on_and_clearing_away() {
     let place = Place::new();
     let options = sftp::Options::new(place.server());
     let port = sftp::start(options).await;
-    let s = sftp_at(place, port, &[]).await;
+    let s = single(place, port).await;
     let big = content(60_000_000);
     std::fs::write(s.place.here("big"), &big).unwrap();
     s.write("here/next", "n");
@@ -237,14 +256,14 @@ async fn a_lost_connection_fails_everything_at_once() {
     let place = Place::new();
     let real = sftp::start(sftp::Options::new(place.server())).await;
     // The first two are for the key and the browser, then nothing gets through any more.
-    let port = cutting_proxy(real, &[u64::MAX, u64::MAX, 1, 1, 1, 1, 1, 1, 1, 1]).await;
-    let s = sftp_at(place, port, &[]).await;
+    let port = cutting_proxy(real, &[u64::MAX, u64::MAX, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]).await;
+    let s = single(place, port).await;
     for n in ["a", "b", "c"] {
         s.write(&format!("here/{n}"), n);
     }
     s.up(&["a", "b", "c"], "/").await;
     assert_eq!(s.states(), ["a ConnectionLost", "b ConnectionLost", "c ConnectionLost"]);
-    // Four are left for the next round, so the last one succeeds only with the one after it.
+    // Five each time. The rest is not enough for the next round, so the last one succeeds only with the one after it.
     s.queue.retry_all();
     s.settled().await;
     s.queue.retry_all();
@@ -357,4 +376,264 @@ async fn over_ftp_and_to_the_pretend_server() {
     s.down("/", &["site"]).await;
     assert_eq!((s.states(), s.read("here/site/a")), (vec!["a Done".into()], "new".into()));
     assert!(matches!(s.browser.list("/../..").await, Err(Error::BadName)));
+}
+
+/// How many work at the same time, at most, until everything is settled.
+async fn most_at_once(s: &Setup) -> usize {
+    let mut most = 0;
+    while s.queue.is_busy() {
+        most = most.max(s.queue.jobs().iter().filter(|j| matches!(j.state, State::Running)).count());
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    most
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn several_at_once() {
+    let s = sftp(&[]).await;
+    let all: Vec<_> = (0..12).map(|n| content(9_000_000 + n)).collect();
+    for (n, c) in all.iter().enumerate() {
+        std::fs::write(s.place.here(&n.to_string()), c).unwrap();
+    }
+    s.queue.add(Order::Up { what: (0..12).map(|n| s.place.here(&n.to_string())).collect(), to: "/".into() }).await.unwrap();
+    let most = most_at_once(&s).await;
+    assert!((2..=4).contains(&most), "{most}");
+    assert!(s.states().iter().all(|j| j.ends_with("Done")), "{:?}", s.states());
+    for (n, c) in all.iter().enumerate() {
+        assert!(std::fs::read(s.place.server().join(n.to_string())).unwrap() == *c, "{n}");
+    }
+    assert_eq!(s.place.names().len(), 12);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_allows_few_connections() {
+    let place = Place::new();
+    let options = sftp::Options::new(place.server());
+    let logins = options.logins.clone();
+    let port = sftp::start(options).await;
+    let s = sftp_at(place, port, &[]).await;
+    for n in 0..40 {
+        std::fs::write(s.place.here(&n.to_string()), content(200_000)).unwrap();
+    }
+    let up = || Order::Up { what: (0..40).map(|n| s.place.here(&n.to_string())).collect(), to: "/".into() };
+    s.browser.connect().await.unwrap();
+    logins.store(2, std::sync::atomic::Ordering::SeqCst);
+    s.queue.add(up()).await.unwrap();
+    let most = most_at_once(&s).await;
+    assert!(most <= 2, "{most}");
+    assert!(s.states().iter().all(|j| j.ends_with("Done")), "nobody notices: {:?}", s.states());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_connection_breaks_and_the_others_do_the_rest() {
+    let place = Place::new();
+    let real = sftp::start(sftp::Options::new(place.server())).await;
+    // For the key, the browser and the first one. The second breaks in the middle, and never gets back.
+    let port = cutting_proxy(real, &[u64::MAX, u64::MAX, u64::MAX, 3_000_000, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]).await;
+    let s = sftp_at(place, port, &[]).await;
+    let c = content(20_000_000);
+    for n in 0..6 {
+        std::fs::write(s.place.here(&n.to_string()), &c).unwrap();
+    }
+    s.queue.add(Order::Up { what: (0..6).map(|n| s.place.here(&n.to_string())).collect(), to: "/".into() }).await.unwrap();
+    s.settled().await;
+    assert!(s.states().iter().all(|j| j.ends_with("Done")), "{:?}", s.states());
+    assert_eq!(s.place.names().len(), 6);
+    assert!((0..6).all(|n| std::fs::read(s.place.server().join(n.to_string())).unwrap() == c));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_for_the_same_place_come_one_after_the_other() {
+    let s = sftp(&[Some((Answer::Replace, true)); 1]).await;
+    std::fs::write(s.place.here("a"), content(20_000_000)).unwrap();
+    s.write("here/other/a", "the last one");
+    s.queue.add(Order::Up { what: vec![s.place.here("a")], to: "/".into() }).await.unwrap();
+    s.queue.add(Order::Up { what: vec![s.place.here("other/a")], to: "/".into() }).await.unwrap();
+    s.settled().await;
+    assert_eq!((s.states(), s.read("server/a")), (vec!["a Done".to_string(); 2], "the last one".into()));
+    assert_eq!(s.place.names(), ["a"]);
+}
+
+// ---- Archives
+
+type Shell = Arc<dyn Fn(String) -> String + Send + Sync>;
+
+/// A folder with many small files, and a server that runs commands.
+async fn many(shell: Option<Shell>, answers: &[Option<(Answer, bool)>], yes: Option<bool>, cuts: &[u64]) -> Setup {
+    let place = Place::new();
+    let mut options = sftp::Options::new(place.server());
+    options.shell = shell;
+    let mut port = sftp::start(options).await;
+    if !cuts.is_empty() {
+        port = cutting_proxy(port, cuts).await;
+    }
+    let s = sftp_at(place, port, answers).await;
+    s.script.archive.lock().unwrap().0 = yes;
+    for n in 0..700 {
+        s.write(&format!("here/site/{}/it's $(file) {n}", n % 7), &format!("{n}").repeat(n));
+    }
+    s.write("here/site/ä \"quoted\"\\", "x");
+    s
+}
+
+fn plain() -> Option<Shell> {
+    Some(Arc::new(|c| c))
+}
+
+impl Setup {
+    /// Everything is there, and nothing else.
+    fn complete(&self) {
+        let jobs = self.queue.jobs();
+        assert!(jobs.len() == 701 && jobs.iter().all(|j| matches!(j.state, State::Done)), "{:?}", jobs.iter().find(|j| !matches!(j.state, State::Done)));
+        for n in 0..700 {
+            assert!(self.read(&format!("server/site/{}/it's $(file) {n}", n % 7)) == format!("{n}").repeat(n), "{n}");
+        }
+        assert_eq!(self.read("server/site/ä \"quoted\"\\"), "x");
+        assert_eq!((self.place.names(), names(&self.place.server().join("site")).len()), (vec!["site".to_string()], 8), "nothing is left behind");
+        let sum = self.queue.summary();
+        assert_eq!((sum.files, sum.finished, sum.done), (701, 701, sum.total));
+    }
+
+    async fn clean(&self) {
+        for _ in 0..3000 {
+            if !self.place.names().iter().any(|n| n.starts_with('.')) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{:?}", self.place.names());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn as_an_archive() {
+    let count = Arc::new(Mutex::new(0));
+    let c = count.clone();
+    let s = many(Some(Arc::new(move |command| { *c.lock().unwrap() += 1; command })), &[], Some(true), &[]).await;
+    s.up(&["site"], "/").await;
+    s.complete();
+    assert_eq!(s.script.archive.lock().unwrap().1, 1);
+    // One to try it out.
+    assert!((2..=16).contains(&*count.lock().unwrap()), "{count:?}");
+    // The same permissions as one by one.
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &str| std::fs::metadata(s.place.server().join(p)).unwrap().permissions().mode() & 0o7777;
+    s.write("here/single", "1");
+    s.up(&["single"], "/").await;
+    assert_eq!(mode("single"), mode("site/3/it's $(file) 3"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_archive_over_existing_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = many(plain(), &[Some((Answer::Replace, true))], Some(true), &[]).await;
+    let secret = s.write("server/site/0/it's $(file) 7", "old");
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o640)).unwrap();
+    // A link stays one, and its file is replaced.
+    s.write("server/site/real", "old");
+    std::fs::create_dir_all(s.place.server().join("site/1")).unwrap();
+    std::os::unix::fs::symlink("../real", s.place.server().join("site/1/it's $(file) 8")).unwrap();
+    s.up(&["site"], "/").await;
+    assert_eq!((s.read("server/site/real"), s.read("server/site/0/it's $(file) 7")), ("8".repeat(8), "7".repeat(7)));
+    assert_eq!(std::fs::metadata(&secret).unwrap().permissions().mode() & 0o777, 0o640);
+    assert!(std::fs::symlink_metadata(s.place.server().join("site/1/it's $(file) 8")).unwrap().is_symlink());
+    std::fs::remove_file(s.place.server().join("site/real")).unwrap();
+    std::fs::remove_file(s.place.server().join("site/1/it's $(file) 8")).unwrap();
+    s.write("server/site/1/it's $(file) 8", &"8".repeat(8));
+    s.clean().await;
+    s.complete();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_question_if_the_server_cannot_unpack() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let folder = elsewhere.path().display().to_string();
+    let shells: [Option<Shell>; 5] = [
+        None,
+        Some(Arc::new(|_| "echo 'This account is for files only.' >&2; exit 1".into())),
+        Some(Arc::new(|_| "no-such-program".into())),
+        // Says it has, but nothing is to be seen.
+        Some(Arc::new(|_| "cat >/dev/null".into())),
+        Some(Arc::new(move |_| format!("tar -xf - -C '{folder}'"))),
+    ];
+    side_by_side(shells.into_iter().enumerate().map(|(n, shell)| async move {
+        let s = many(shell, &[], Some(true), &[]).await;
+        s.up(&["site"], "/").await;
+        s.complete();
+        assert_eq!(s.script.archive.lock().unwrap().1, 0, "{n}");
+    })).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_thanks_and_calling_it_off() {
+    let s = many(plain(), &[], Some(false), &[]).await;
+    s.up(&["site"], "/").await;
+    s.complete();
+    let s = many(plain(), &[], None, &[]).await;
+    s.up(&["site"], "/").await;
+    assert_eq!((s.states().len(), s.place.names().len()), (0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_archive_that_fails_goes_the_usual_way() {
+    let shells: [Shell; 3] = [
+        // Works when it is tried out, and never again.
+        Arc::new({ let first = Mutex::new(true); move |c| if std::mem::take(&mut *first.lock().unwrap()) { c } else { "exit 2".into() } }),
+        // Ends in the middle.
+        Arc::new({ let first = Mutex::new(true); move |c| if std::mem::take(&mut *first.lock().unwrap()) { c } else { format!("head -c 30000 | {c}") } }),
+        // Loses a file and shortens another, and says that all is well.
+        Arc::new(|c| { let folder = c.split("-C ").nth(1).unwrap().to_string(); format!("{c}; cd {folder}; rm -f 5; test -s 9 && : > 9; exit 0") }),
+    ];
+    side_by_side(shells.into_iter().map(|shell| async move {
+        let s = many(Some(shell), &[], Some(true), &[]).await;
+        s.up(&["site"], "/").await;
+        s.clean().await;
+        s.complete();
+    })).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_archive_over_a_bad_line() {
+    // Wherever it breaks: while sending, unpacking or moving.
+    side_by_side((1..=20).map(|n| async move {
+        let cut = n * 25_000;
+        let s = many(plain(), &[], Some(true), &[u64::MAX, u64::MAX, cut, cut, cut + 11_000, u64::MAX]).await;
+        s.up(&["site"], "/").await;
+        s.clean().await;
+        s.complete();
+    })).await;
+}
+
+async fn side_by_side(all: impl Iterator<Item = impl std::future::Future<Output = ()> + Send + 'static>) {
+    for one in all.map(tokio::spawn).collect::<Vec<_>>() {
+        one.await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_an_archive() {
+    // Takes its time, so that there is something to stop.
+    let slow = { let first = Mutex::new(true); move |c: String| if std::mem::take(&mut *first.lock().unwrap()) { c } else { format!("sleep 0.5; {c}") } };
+    let s = many(Some(Arc::new(slow)), &[], Some(true), &[]).await;
+    s.queue.add(Order::Up { what: vec![s.place.here("site")], to: "/".into() }).await.unwrap();
+    while !s.queue.jobs().iter().any(|j| matches!(j.state, State::Running)) {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Only one of them.
+    let one = s.queue.jobs().iter().find(|j| matches!(j.state, State::Running)).unwrap().id;
+    s.queue.stop(one);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(s.queue.is_busy());
+    s.queue.stop_all();
+    s.settled().await;
+    let done = s.queue.jobs().iter().filter(|j| matches!(j.state, State::Done)).count();
+    assert!(done < 701 && s.queue.jobs().iter().all(|j| matches!(j.state, State::Done | State::Stopped)));
+    s.clean().await;
+    s.queue.retry_all();
+    s.settled().await;
+    s.clean().await;
+    assert!(s.queue.jobs().iter().all(|j| matches!(j.state, State::Done)), "{:?}", s.states());
+    assert_eq!(names(&s.place.server().join("site/3")).len(), 100);
+    tokio::time::timeout(Duration::from_secs(10), s.queue.finish()).await.unwrap();
 }

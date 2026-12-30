@@ -56,13 +56,24 @@ pub struct Session {
 }
 
 /// Brings questions from the background to the window.
-struct Asker(mpsc::UnboundedSender<(Clash, oneshot::Sender<Option<(Answer, bool)>>)>);
+struct Asker(mpsc::UnboundedSender<Asked>);
+
+enum Asked {
+    Clash(Clash, oneshot::Sender<Option<(Answer, bool)>>),
+    Archive(usize, oneshot::Sender<Option<bool>>),
+}
 
 #[async_trait::async_trait]
 impl ftp_core::Ask for Asker {
     async fn clash(&self, clash: Clash) -> Option<(Answer, bool)> {
         let (tx, rx) = oneshot::channel();
-        self.0.send((clash, tx)).ok()?;
+        self.0.send(Asked::Clash(clash, tx)).ok()?;
+        rx.await.ok()?
+    }
+
+    async fn archive(&self, files: usize) -> Option<bool> {
+        let (tx, rx) = oneshot::channel();
+        self.0.send(Asked::Archive(files, tx)).ok()?;
         rx.await.ok()?
     }
 }
@@ -145,9 +156,12 @@ impl Ui {
         ui.update();
         let weak = Rc::downgrade(&ui);
         spawn(async move {
-            while let Some((clash, answer)) = questions.recv().await {
+            while let Some(asked) = questions.recv().await {
                 let Some(ui) = weak.upgrade() else { return };
-                ui.answer_clash(clash, answer).await;
+                match asked {
+                    Asked::Clash(clash, answer) => ui.answer_clash(clash, answer).await,
+                    Asked::Archive(files, answer) => ui.answer_archive(files, answer).await,
+                }
             }
         });
         let dark = {
@@ -200,7 +214,7 @@ impl Ui {
         }
     }
 
-    pub fn about(&self) {
+    pub fn about(self: &Rc<Self>) {
         // Not the dialog of libadwaita: its texts are English on systems without its language files.
         let b = vbox(6);
         margins(&b, 24, 0);
@@ -209,18 +223,52 @@ impl Ui {
             b.append(&gtk::Label::builder().label(text).css_classes([class]).build());
         }
         let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).margin_top(18).build();
-        for (text, url) in [(t("Website"), "https://github.com/deviablo/myftp"), (t("Report a problem"), "https://github.com/deviablo/myftp/issues")] {
+        for (text, url) in [(t("Visit website"), "https://github.com/deviablo/myftp"), (t("Report a problem"), "https://github.com/deviablo/myftp/issues")] {
             let row = adw::ActionRow::builder().title(text).activatable(true).build();
             row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-            let window = self.window.clone();
-            row.connect_activated(move |_| gtk::UriLauncher::new(url).launch(Some(&window), gio::Cancellable::NONE, |_| {}));
+            let open = on(&Rc::downgrade(self), move |ui| ui.open_page(url));
+            row.connect_activated(move |_| open());
             list.append(&row);
         }
+        let update = adw::ActionRow::builder().title(t("Check for updates")).activatable(true).build();
+        update.add_suffix(&gtk::Image::from_icon_name("view-refresh-symbolic"));
+        let look = on(&Rc::downgrade(self), |ui| ui.look_for_update());
+        update.connect_activated(move |_| look());
+        list.append(&update);
         b.append(&list);
         let view = adw::ToolbarView::new();
         view.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
         view.set_content(Some(&b));
         adw::Dialog::builder().title(t("About My FTP")).content_width(360).child(&view).build().present(Some(&self.window));
+    }
+
+    /// In the browser. If that does not work, the address is there to type it in.
+    fn open_page(self: &Rc<Self>, url: &'static str) {
+        let ui = self.clone();
+        spawn(async move {
+            match gtk::UriLauncher::new(url).launch_future(Some(&ui.window)).await {
+                Err(e) if !e.matches(gtk::DialogError::Dismissed) => ui.tell(&t("The browser could not be opened"), url).await,
+                _ => {}
+            }
+        });
+    }
+
+    /// Only says whether there is something newer. Getting it is up to the user.
+    fn look_for_update(self: &Rc<Self>) {
+        self.alone(async |ui| {
+            let installed = env!("CARGO_PKG_VERSION");
+            match ui.working(&t("Looking for updates"), "", Duration::from_millis(300), run(newer_version())).await {
+                None => {}
+                Some(Ok(None)) => ui.tell(&t("My FTP is up to date"), &f("Version {0}", &[&installed])).await,
+                Some(Ok(Some(newest))) => {
+                    let text = f("New version: {0}\nInstalled version: {1}", &[&newest, &installed]);
+                    if ui.ask(Question { title: t("Update available"), text, ok: t("Open download page"), ..Default::default() }).await {
+                        ui.open_page("https://github.com/deviablo/myftp/releases/latest");
+                    }
+                }
+                Some(Err(_)) => ui.tell(&t("Could not check for updates"), &t("Check your internet connection.")).await,
+            }
+        });
     }
 
     /// A short note that disappears by itself.
@@ -311,15 +359,7 @@ impl Ui {
         if c.more {
             d.set_extra_child(Some(&all));
         }
-        let choice = {
-            let gone = std::pin::pin!(answer.closed());
-            match select(choose(&d, &self.window), gone).await {
-                Either::Left((choice, _)) => choice,
-                // The order was stopped, so nobody wants to know any more.
-                Either::Right(_) => "cancel".into(),
-            }
-        };
-        d.force_close();
+        let choice = self.choose_while(&d, answer.closed()).await;
         let choice = match choice.as_str() {
             "skip" => Some(Answer::Skip),
             "both" => Some(Answer::KeepBoth),
@@ -327,6 +367,30 @@ impl Ui {
             _ => None,
         };
         let _ = answer.send(choice.map(|c| (c, all.is_active())));
+    }
+
+    async fn answer_archive(&self, files: usize, mut answer: oneshot::Sender<Option<bool>>) {
+        let d = adw::AlertDialog::new(Some(&f("Upload {0:N0} files together?", &[&files])), Some(&t("Your server can take them as one archive and unpack it by itself. That is much faster.")));
+        d.add_responses(&[("single", &t("One by one")), ("archive", &t("As an archive"))]);
+        d.set_response_appearance("archive", adw::ResponseAppearance::Suggested);
+        d.set_default_response(Some("archive"));
+        d.set_close_response("cancel");
+        let choice = self.choose_while(&d, answer.closed()).await;
+        let _ = answer.send(match choice.as_str() {
+            "single" => Some(false),
+            "archive" => Some(true),
+            _ => None,
+        });
+    }
+
+    /// Once the order was stopped, nobody wants to know any more.
+    async fn choose_while(&self, d: &adw::AlertDialog, gone: impl Future<Output = ()>) -> String {
+        let choice = match select(choose(d, &self.window), std::pin::pin!(gone)).await {
+            Either::Left((choice, _)) => choice,
+            Either::Right(_) => "cancel".into(),
+        };
+        d.force_close();
+        choice
     }
 
     // ---- Servers

@@ -4,7 +4,7 @@
 //! [`Upload`] and [`Download`] move single files over a [`Line`], which reconnects by itself.
 //!
 //! For a user interface: [`Browser`] is the connection somebody is looking through, [`Queue`] transfers whole folders
-//! in the background, [`Edit`] keeps an open file and its original together. [`Servers`] and [`Secrets`] remember.
+//! in the background, several files at once, [`Edit`] keeps an open file and its original together. [`Servers`] and [`Secrets`] remember.
 
 pub mod address;
 mod browser;
@@ -15,6 +15,7 @@ mod ftp;
 pub mod local;
 mod models;
 mod names;
+mod pack;
 pub mod path;
 mod pipe;
 mod pretend;
@@ -28,6 +29,7 @@ mod tls;
 mod transfer;
 mod tree;
 mod trust;
+mod update;
 
 pub use address::Address;
 pub use browser::Browser;
@@ -37,9 +39,10 @@ pub use error::{CertificateProblem, Error, Result, Side};
 pub use models::{Account, Entry, Kind, Protocol};
 pub use progress::{Progress, Speed};
 pub use queue::{Answer, Ask, Clash, Direction, Job, Order, Queue, State, Summary};
-pub use remote::Remote;
+pub use remote::{Move, Remote};
 pub use secrets::{Keyring, Memory, Secrets};
 pub use servers::{Server, Servers};
 pub use transfer::{Download, Line, Upload};
 pub use tree::remove_tree;
 pub use trust::Trust;
+pub use update::newer_version;

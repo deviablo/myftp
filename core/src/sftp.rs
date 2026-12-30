@@ -5,7 +5,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use async_trait::async_trait;
 use russh::client::{self, AuthResult, Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::{Algorithm, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
-use russh::MethodKind;
+use russh::{ChannelMsg, ChannelWriteHalf, MethodKind};
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::client::rawsession::Limits;
 use russh_sftp::client::RawSftpSession;
@@ -17,9 +17,9 @@ use tokio::net::TcpStream;
 use crate::names::{from_latin1, Names};
 use crate::path::{self, check};
 use crate::pipe::{Reader, Writer};
-use crate::progress::{pump, Fault};
+use crate::progress::{pump, Fault, STALLED};
 use crate::trust::{plain, Trust, Verdict};
-use crate::{Account, Entry, Error, Kind, Progress, Protocol, Remote, Result, Side};
+use crate::{Account, Entry, Error, Kind, Move, Progress, Protocol, Remote, Result, Side};
 
 pub(crate) struct Sftp {
     ssh: Handle<Guard>,
@@ -180,10 +180,51 @@ impl Sftp {
         }
     }
 
+    async fn move_one(&self, m: &Move) -> Result<()> {
+        let (from, to) = (self.raw(&m.from)?, self.raw(&m.to)?);
+        let old = match self.sftp.lstat(to.clone()).await.map_err(map) {
+            Err(Error::NotFound) => {
+                return match self.sftp.rename(from, to).await {
+                    Ok(_) => Ok(()),
+                    Err(e) => Err(self.blocked(e, &m.to).await),
+                };
+            }
+            Err(e) => return Err(e),
+            Ok(old) => old.attrs,
+        };
+        if !m.overwrite || !self.replaces || !old.is_regular() {
+            return Err(Error::Exists);
+        }
+        let mode = FileAttributes { permissions: old.permissions.map(|p| p & 0o7777), ..FileAttributes::empty() };
+        self.sftp.setstat(from.clone(), mode).await.map_err(map)?;
+        self.sftp.posix_rename(from, to).await.map(drop).map_err(map)
+    }
+
     /// Closes a file or folder. The server may also report here that something could not be written.
     async fn close_handle(&self, handle: SftpHandle) -> std::result::Result<(), SftpError> {
         self.sftp.close(handle).await.map(drop)
     }
+}
+
+/// A command on the server. It must not be left behind waiting when nobody is interested any more.
+struct Command(Option<ChannelWriteHalf<client::Msg>>);
+
+impl Drop for Command {
+    fn drop(&mut self) {
+        if let (Some(channel), Ok(runtime)) = (self.0.take(), tokio::runtime::Handle::try_current()) {
+            runtime.spawn(async move { channel.close().await });
+        }
+    }
+}
+
+/// For the shell of the server: between these marks nothing has a meaning but the mark itself.
+fn quoted(text: &[u8]) -> Vec<u8> {
+    let mut out = vec![b'\''];
+    for b in text {
+        if *b == b'\'' { out.extend(b"'\\''") } else { out.push(*b) }
+    }
+    out.push(b'\'');
+    out
 }
 
 fn failure(text: String) -> SftpError {
@@ -427,6 +468,59 @@ impl Remote for Sftp {
         }
     }
 
+    async fn unpack(&mut self, folder: &str, mut archive: Box<dyn AsyncRead + Send + Unpin>) -> Result<()> {
+        check(folder)?;
+        // Neither owner nor time from the archive, just like files that are uploaded one by one.
+        let mut command = b"tar -xomf - -C ".to_vec();
+        command.extend(quoted(&self.names.to_bytes(folder)));
+        let (mut answers, channel) = self.ssh.channel_open_session().await.map_err(ssh_error)?.split();
+        let mut to = channel.make_writer();
+        let command = {
+            channel.exec(true, command).await.map_err(ssh_error)?;
+            Command(Some(channel))
+        };
+        let listen = async {
+            let (mut status, mut words) = (None, Vec::new());
+            while let Some(message) = answers.wait().await {
+                match message {
+                    ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                    ChannelMsg::ExtendedData { data, .. } if words.len() < 2000 => words.extend_from_slice(&data[..data.len().min(2000)]),
+                    ChannelMsg::Failure | ChannelMsg::Close => break,
+                    _ => {}
+                }
+            }
+            (status, words)
+        };
+        let mut listen = std::pin::pin!(listen);
+        let feed = async {
+            let sent = pump(&mut archive, &mut to, 0, &Progress::default()).await;
+            if let Some(channel) = &command.0 {
+                let _ = channel.eof().await;
+            }
+            sent
+        };
+        let end = tokio::select! {
+            // It may end before it has read everything.
+            end = &mut listen => Some(end),
+            sent = feed => match sent {
+                Err(Fault::Write(e)) if e.kind() == std::io::ErrorKind::TimedOut => None,
+                _ => tokio::time::timeout(STALLED, &mut listen).await.ok(),
+            },
+        };
+        let Some((status, words)) = end.filter(|_| !self.ssh.is_closed()) else { return Err(Error::ConnectionLost) };
+        match status {
+            Some(0) => Ok(()),
+            // Not found, or not allowed to run.
+            None | Some(126 | 127) => Err(Error::Unsupported),
+            Some(_) => Err(Error::from_text(&String::from_utf8_lossy(&words))),
+        }
+    }
+
+    async fn move_all(&mut self, moves: &[Move]) -> Vec<Result<()>> {
+        let me = &*self;
+        some_at_a_time(moves.iter().map(|m| me.move_one(m)).collect()).await
+    }
+
     fn sure(&self) -> Option<u64> {
         Some(self.sure)
     }
@@ -439,5 +533,16 @@ impl Remote for Sftp {
     async fn close(&mut self) {
         let _ = self.sftp.close_session();
         let _ = self.ssh.disconnect(russh::Disconnect::ByApplication, "", "").await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_gets_out_of_the_marks() {
+        assert_eq!(quoted(b"/a b/$(x)`y`"), b"'/a b/$(x)`y`'");
+        assert_eq!(quoted(b"/it's; rm"), br"'/it'\''s; rm'");
     }
 }

@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{Mutex, MutexGuard};
 
-use crate::{remove_tree, Connector, Entry, Line, Progress, Protocol, Result, Upload};
+use crate::{pack, remove_tree, Connector, Entry, Line, Progress, Protocol, Result, Upload};
 
 /// The connection somebody is looking through. It comes back by itself, and can be used from several places,
 /// one after the other. Transfers have their own, so that looking around never has to wait for them.
@@ -103,6 +103,13 @@ impl Browser {
 
     pub(crate) async fn discard(&self, upload: &mut Upload) -> Result<()> {
         upload.discard(&mut self.ready().await?.line).await
+    }
+
+    /// Whether archives can be unpacked in this folder, and with which permissions.
+    pub(crate) async fn unpacks(&self, folder: &str) -> Result<Option<u32>> {
+        let mut open = self.ready().await?;
+        let result = pack::probe(open.line.remote().await?, folder).await;
+        open.settle(result)
     }
 
     /// Call it every half a minute or so. Does nothing if the connection is in use anyway.

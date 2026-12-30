@@ -1,11 +1,20 @@
 use async_trait::async_trait;
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::{Entry, Kind, Progress, Protocol, Result};
+use crate::{Entry, Error, Kind, Progress, Protocol, Result};
+
+/// A complete file that is to take its place.
+#[derive(Debug, Clone)]
+pub struct Move {
+    pub from: String,
+    pub to: String,
+    /// Otherwise something that is already there leads to [`Error::Exists`].
+    pub overwrite: bool,
+}
 
 /// An open connection to a server. All paths are absolute.
 ///
-/// Once a method has returned [`crate::Error::ConnectionLost`], the connection is dead and a new one is needed.
+/// Once a method has returned [`Error::ConnectionLost`], the connection is dead and a new one is needed.
 #[async_trait]
 pub trait Remote: Send {
     /// What is really spoken, never [`Protocol::Auto`].
@@ -57,6 +66,16 @@ pub trait Remote: Send {
     async fn read(&mut self, path: &str, offset: u64, to: &mut (dyn AsyncWrite + Send + Unpin), progress: &Progress) -> Result<()>;
     /// With offset 0 the file is created or emptied, otherwise continued.
     async fn write(&mut self, path: &str, offset: u64, from: &mut (dyn AsyncRead + Send + Unpin), progress: &Progress) -> Result<()>;
+
+    /// Lets the server unpack a `tar` archive into a folder while it arrives. Only possible with more than file access.
+    async fn unpack(&mut self, _folder: &str, _archive: Box<dyn AsyncRead + Send + Unpin>) -> Result<()> {
+        Err(Error::Unsupported)
+    }
+    /// Moves many files without waiting for each. A file that is replaced passes on its permissions, and anything but a
+    /// plain file is never replaced. One result for each, in the same order.
+    async fn move_all(&mut self, moves: &[Move]) -> Vec<Result<()>> {
+        moves.iter().map(|_| Err(Error::Unsupported)).collect()
+    }
 
     /// Keeps the server from hanging up while nothing happens.
     async fn keep_alive(&mut self) -> Result<()>;

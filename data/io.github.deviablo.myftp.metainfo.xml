@@ -56,6 +56,7 @@
   <supports><control>pointing</control><control>keyboard</control><control>touch</control></supports>
   <requires><display_length compare="ge">360</display_length><internet>always</internet></requires>
   <releases>
+    <release version="1.1.1" date="2026-12-30"/>
     <release version="1.0.0" date="2026-12-29"/>
   </releases>
 </component>

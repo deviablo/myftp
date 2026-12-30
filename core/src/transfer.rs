@@ -68,7 +68,7 @@ impl Line {
         }
     }
 
-    async fn persist(&mut self, work: &mut dyn Work, progress: &Progress) -> Result<()> {
+    pub(crate) async fn persist(&mut self, work: &mut dyn Work, progress: &Progress) -> Result<()> {
         let result = self.keep_trying(work, progress).await;
         self.lost.store(false, Ordering::Relaxed);
         result
@@ -111,15 +111,15 @@ impl Line {
 }
 
 #[async_trait::async_trait]
-trait Work: Send {
+pub(crate) trait Work: Send {
     async fn attempt(&mut self, remote: &mut dyn Remote, progress: &Progress) -> Result<()>;
 }
 
 /// Tells whether a file is still the one we started with.
-type Stamp = (Option<u64>, Option<SystemTime>);
+pub(crate) type Stamp = (Option<u64>, Option<SystemTime>);
 
 /// The name a file has while it is growing. The dot hides it, and web servers do not hand such files out as pages.
-fn growing_name(name: &str) -> String {
+pub(crate) fn growing_name(name: &str) -> String {
     let mut random = [0; 4];
     aws_lc_rs::rand::fill(&mut random).expect("the system has random numbers");
     // Names are limited to 255 bytes.
@@ -478,7 +478,7 @@ async fn arrived(remote: &mut dyn Remote, path: &str) -> Result<Option<u64>> {
     }
 }
 
-async fn local_stamp(path: &Path) -> Result<Stamp> {
+pub(crate) async fn local_stamp(path: &Path) -> Result<Stamp> {
     let meta = fs::metadata(path).await.map_err(Error::local)?;
     if !meta.is_file() {
         return Err(Error::NotAFile);

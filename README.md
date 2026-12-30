@@ -8,8 +8,8 @@ A simple FTP client for Linux: your PC on the left, the server on the right. It 
 
 | Your system | File |
 | --- | --- |
-| Ubuntu, Linux Mint, Pop!_OS, Debian | **[Download .deb](https://github.com/deviablo/myftp/releases/download/v1.0.0/my-ftp_1.0.0_amd64.deb)** |
-| Fedora, openSUSE | **[Download .rpm](https://github.com/deviablo/myftp/releases/download/v1.0.0/my-ftp-1.0.0-1.x86_64.rpm)** |
+| Ubuntu, Linux Mint, Pop!_OS, Debian | **[Download .deb](https://github.com/deviablo/myftp/releases/download/v1.1.1/my-ftp_1.1.1_amd64.deb)** |
+| Fedora, openSUSE | **[Download .rpm](https://github.com/deviablo/myftp/releases/download/v1.1.1/my-ftp-1.1.1-1.x86_64.rpm)** |
 
 Not sure how to go on? See [Installing](#installing).
 
@@ -20,6 +20,7 @@ Not sure how to go on? See [Installing](#installing).
 - **Two halves:** drag files from one side to the other, or in from your file manager.
 - **Edits on the server:** opens a file in your own editor and uploads it whenever you save.
 - **Finds the way by itself:** tries SFTP first, then FTPS. Unencrypted FTP is only used when you choose it.
+- **Fast with many files:** transfers up to four files at the same time. Over SFTP, a server that also runs commands can take hundreds of small files as one archive and unpack it by itself. The app finds out and asks first.
 - **Goes on after an interruption:** it reconnects and continues where it was, and starts over if the file has changed meanwhile.
 - **Never leaves half a file:** an upload grows under a temporary name and takes the place of the old file only when it is complete. Servers that allow nothing else get the file directly.
 - **Asks before it trusts:** a new SFTP server shows its fingerprint. If it changes later, the connection is refused. Certificates that nobody vouches for are never accepted silently.
@@ -36,9 +37,9 @@ Requires GTK 4.14 and libadwaita 1.5, for example Ubuntu 24.04, Debian 13, Fedor
 2. Open the file with a double click and choose “Install”. If that does not work, open a terminal and run the command for your system:
 
 ```sh
-sudo apt install ~/Downloads/my-ftp_1.0.0_amd64.deb         # Ubuntu, Linux Mint, Pop!_OS, Debian
-sudo dnf install ~/Downloads/my-ftp-1.0.0-1.x86_64.rpm      # Fedora
-sudo zypper install --allow-unsigned-rpm ~/Downloads/my-ftp-1.0.0-1.x86_64.rpm  # openSUSE
+sudo apt install ~/Downloads/my-ftp_1.1.1_amd64.deb         # Ubuntu, Linux Mint, Pop!_OS, Debian
+sudo dnf install ~/Downloads/my-ftp-1.1.1-1.x86_64.rpm      # Fedora
+sudo zypper install --allow-unsigned-rpm ~/Downloads/my-ftp-1.1.1-1.x86_64.rpm  # openSUSE
 ```
 
 3. Open “My FTP” from the app menu.

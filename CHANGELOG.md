@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1
+
+- Transfers up to four files at the same time. If a server allows fewer connections, the app makes do with those
+- Many small files over SFTP: servers that can unpack an archive get them all together, if you want
+- “Check for updates” under “About My FTP”. It only asks GitHub for the newest version when you choose it
+
 ## 1.0.0
 
 First release.

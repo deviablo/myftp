@@ -75,7 +75,7 @@ pub(crate) enum Fault {
 }
 
 /// Nothing moved for this long: the line is dead, even if nobody has told us.
-const STALLED: Duration = Duration::from_secs(60);
+pub(crate) const STALLED: Duration = Duration::from_secs(60);
 
 /// Copies until the end and counts. Unlike `tokio::io::copy` it can be stopped, notices a dead line and knows
 /// which side failed.

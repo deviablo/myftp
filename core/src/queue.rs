@@ -1,10 +1,14 @@
-//! Transfers whole selections in the background, one file after the other.
+//! Transfers whole selections in the background, a few files at a time.
 //!
 //! An [`Order`] is first prepared: folders are searched, files that already exist lead to a question, missing folders
 //! are created. Only then its files become [`Job`]s. Preparing uses the connection of the [`Browser`], so questions
 //! come at once, even while something big is being transferred.
+//!
+//! Every [`Hand`] has a connection of its own. The first one begins, and as long as there is more to do, one after the
+//! other joins in. If the server does not want that many, it stays with those that are there.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -14,10 +18,11 @@ use async_trait::async_trait;
 use tokio::runtime::Handle;
 use tokio::sync::{watch, Notify};
 
+use crate::pack::{self, Fate, Pack, Part};
 use crate::path::{is_safe_name, join};
 use crate::{local, Browser, Connector, Download, Entry, Error, Kind, Line, Progress, Result, Upload};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Direction {
     Up,
     Down,
@@ -114,6 +119,10 @@ pub enum Answer {
 pub trait Ask: Send + Sync {
     /// The answer, and whether it is meant for all others of this order. `None` calls the whole order off.
     async fn clash(&self, clash: Clash) -> Option<(Answer, bool)>;
+    /// Whether to send so many small files as an archive, which the server is able to unpack. `None` calls the order off.
+    async fn archive(&self, _files: usize) -> Option<bool> {
+        Some(false)
+    }
 }
 
 enum Work {
@@ -144,6 +153,12 @@ impl Work {
     }
 }
 
+/// Unfinished files that nobody wants any more.
+enum Rubbish {
+    File(Work),
+    Pack(Pack),
+}
+
 struct Item {
     id: u64,
     batch: u64,
@@ -159,6 +174,8 @@ struct Item {
     folders: Vec<String>,
     /// What was begun. `None` before the first try and while it is running.
     work: Option<Work>,
+    /// May go into an archive that is unpacked in this folder, with these permissions.
+    pack: Option<(Arc<str>, u32)>,
 }
 
 #[derive(Clone)]
@@ -178,22 +195,47 @@ impl Item {
         })
     }
 
+    /// No two of them at a time may have the same.
+    fn target(&self) -> (Direction, String, String) {
+        (self.direction, self.to.clone(), self.name.clone())
+    }
+
     fn can_retry(&self) -> bool {
         matches!(self.state, State::Stopped | State::Failed(_)) && !matches!(self.source, Source::Nothing)
     }
 }
 
-#[derive(Default)]
+/// One connection and whoever works with it.
+struct Hand {
+    id: u64,
+    doing: Doing,
+    /// Its connection is gone, and it tries to get it back.
+    lost: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Doing {
+    /// Not the first one, and not connected yet.
+    Joining,
+    Waiting,
+    Working,
+    Sweeping,
+}
+
+/// What most servers allow. More hardly gets faster.
+const HANDS: usize = 4;
+
 struct Data {
     items: Vec<Item>,
     batch: u64,
     /// The orders that are being prepared.
     preparing: Vec<(u64, Progress)>,
-    /// Unfinished files that nobody wants any more.
-    rubbish: VecDeque<Work>,
-    sweeping: bool,
-    worker: bool,
-    lost: Option<Arc<AtomicBool>>,
+    rubbish: VecDeque<Rubbish>,
+    hands: Vec<Hand>,
+    /// How many connections the server allows, as far as we know.
+    limit: usize,
+    /// It has said so itself, so it is not asked again.
+    refused: bool,
 }
 
 struct Inner {
@@ -202,6 +244,8 @@ struct Inner {
     ask: Arc<dyn Ask>,
     runtime: Handle,
     pauses: Option<Vec<Duration>>,
+    /// As many as there may ever be.
+    hands: usize,
     data: Mutex<Data>,
     wake: Notify,
     changed: watch::Sender<u64>,
@@ -221,17 +265,18 @@ fn next_id() -> u64 {
 
 impl Queue {
     pub fn new(browser: Arc<Browser>, ask: Arc<dyn Ask>, runtime: Handle) -> Queue {
-        Queue::make(browser, ask, runtime, None)
+        Queue::make(browser, ask, runtime, None, HANDS)
     }
 
-    /// How often and how fast to reconnect. For tests, which have no time.
+    /// How often and how fast to reconnect, and with how many connections. For tests.
     #[doc(hidden)]
-    pub fn with_pauses(browser: Arc<Browser>, ask: Arc<dyn Ask>, runtime: Handle, pauses: Vec<Duration>) -> Queue {
-        Queue::make(browser, ask, runtime, Some(pauses))
+    pub fn with_pauses(browser: Arc<Browser>, ask: Arc<dyn Ask>, runtime: Handle, pauses: Vec<Duration>, hands: usize) -> Queue {
+        Queue::make(browser, ask, runtime, Some(pauses), hands)
     }
 
-    fn make(browser: Arc<Browser>, ask: Arc<dyn Ask>, runtime: Handle, pauses: Option<Vec<Duration>>) -> Queue {
-        Queue(Arc::new(Inner { connector: browser.connector().clone(), browser, ask, runtime, pauses, data: Mutex::default(), wake: Notify::new(), changed: watch::Sender::new(0) }))
+    fn make(browser: Arc<Browser>, ask: Arc<dyn Ask>, runtime: Handle, pauses: Option<Vec<Duration>>, hands: usize) -> Queue {
+        let data = Data { items: Vec::new(), batch: 0, preparing: Vec::new(), rubbish: VecDeque::new(), hands: Vec::new(), limit: hands, refused: false };
+        Queue(Arc::new(Inner { connector: browser.connector().clone(), browser, ask, runtime, pauses, hands, data: Mutex::new(data), wake: Notify::new(), changed: watch::Sender::new(0) }))
     }
 
     /// Tells whenever something other than the plain progress has changed.
@@ -245,7 +290,7 @@ impl Queue {
         let (id, progress) = (next_id(), Progress::default());
         self.0.change(|d| {
             if !d.is_busy() {
-                d.batch = id;
+                d.begin(id, self.0.hands);
             }
             d.preparing.push((id, progress.clone()));
         });
@@ -274,7 +319,7 @@ impl Queue {
 
     pub fn summary(&self) -> Summary {
         let data = self.0.data();
-        let mut s = Summary { preparing: data.preparing.len(), lost: data.lost.as_ref().is_some_and(|l| l.load(Ordering::Relaxed)), ..Default::default() };
+        let mut s = Summary { preparing: data.preparing.len(), lost: data.is_lost(), ..Default::default() };
         for i in data.items.iter().filter(|i| i.batch == data.batch && !matches!(i.state, State::Skipped)) {
             let size = i.size.unwrap_or(0);
             s.files += 1;
@@ -327,9 +372,13 @@ impl Queue {
     fn again(&self, which: impl Fn(&Item) -> bool) {
         self.0.change(|d| {
             let batch = if d.is_busy() { d.batch } else { next_id() };
+            let fresh = !d.is_busy();
             for i in d.items.iter_mut().filter(|i| i.can_retry() && which(i)) {
                 (i.state, i.progress, i.batch) = (State::Waiting, Progress::default(), batch);
                 d.batch = batch;
+            }
+            if fresh {
+                d.begin(d.batch, self.0.hands);
             }
         });
         self.0.start();
@@ -340,7 +389,7 @@ impl Queue {
         self.0.change(|d| {
             let (stay, go): (Vec<_>, Vec<_>) = std::mem::take(&mut d.items).into_iter().partition(|i| i.state.is_active());
             d.items = stay;
-            d.rubbish.extend(go.into_iter().filter_map(|i| i.work).filter(Work::has_leftovers));
+            d.rubbish.extend(go.into_iter().filter_map(|i| i.work).filter(Work::has_leftovers).map(Rubbish::File));
         });
         self.0.start();
     }
@@ -374,7 +423,51 @@ impl Data {
     }
 
     fn is_clean(&self) -> bool {
-        self.rubbish.is_empty() && !self.sweeping
+        self.rubbish.is_empty() && !self.hands.iter().any(|h| h.doing == Doing::Sweeping)
+    }
+
+    /// Everything from now on belongs together.
+    fn begin(&mut self, batch: u64, hands: usize) {
+        self.batch = batch;
+        if !self.refused {
+            self.limit = hands;
+        }
+    }
+
+    /// As long as one connection works, things go on.
+    fn is_lost(&self) -> bool {
+        let mut busy = self.hands.iter().filter(|h| h.doing == Doing::Working).peekable();
+        busy.peek().is_some() && busy.all(|h| h.lost.load(Ordering::Relaxed))
+    }
+
+    fn is_waiting(&self) -> bool {
+        self.items.iter().any(|i| matches!(i.state, State::Waiting))
+    }
+
+    fn set(&mut self, hand: u64, doing: Doing) {
+        self.hands.iter_mut().filter(|h| h.id == hand).for_each(|h| h.doing = doing);
+    }
+
+    /// Small files that can go together, beginning with the one at `first`.
+    fn gather(&mut self, first: usize, mut busy: HashSet<(Direction, String, String)>) -> Option<Pack> {
+        let (base, mode) = self.items[first].pack.clone()?;
+        let fits = |i: &Item| matches!(i.state, State::Waiting) && i.pack.as_ref().is_some_and(|(b, m)| *b == base && *m == mode);
+        // Everybody gets a share, but not one that is too small to be worth it.
+        let share = (self.items[first..].iter().filter(|i| fits(i)).count() / self.limit.max(1)).clamp(pack::WORTH / 2, pack::FILES);
+        let (mut parts, mut bytes) = (Vec::new(), 0);
+        for i in &mut self.items[first..] {
+            if parts.len() == share || bytes >= pack::BYTES {
+                break;
+            }
+            let Source::Here(from) = &i.source else { continue };
+            if !fits(i) || !busy.insert(i.target()) {
+                continue;
+            }
+            bytes += i.size.unwrap_or(0);
+            parts.push(Part::new(i.id, from.clone(), join(&i.to, &i.name), i.overwrite, i.progress.clone()));
+            i.state = State::Running;
+        }
+        Some(Pack::new(&base, mode, parts))
     }
 }
 
@@ -382,7 +475,8 @@ impl Data {
 
 enum Next {
     File { id: u64, work: Work, progress: Progress, folders: Vec<String> },
-    Rubbish(Work),
+    Pack(Pack),
+    Rubbish(Rubbish),
     Nothing,
 }
 
@@ -400,53 +494,104 @@ impl Inner {
     /// Makes sure that somebody works on it.
     fn start(self: &Arc<Self>) {
         let mut data = self.data();
-        if !data.worker && (!data.rubbish.is_empty() || data.items.iter().any(|i| i.state.is_active())) {
-            data.worker = true;
-            self.runtime.spawn(self.clone().work());
+        if data.hands.iter().all(|h| h.doing == Doing::Joining) && (!data.rubbish.is_empty() || data.is_waiting()) {
+            self.hire(&mut data, Doing::Waiting);
         }
+        drop(data);
         self.wake.notify_one();
     }
 
-    fn next(&self) -> Next {
+    /// There may be work for one more.
+    fn call_for_help(self: &Arc<Self>) {
+        let mut data = self.data();
+        if !data.is_waiting() {
+            return;
+        }
+        if data.hands.iter().any(|h| h.doing == Doing::Waiting) {
+            self.wake.notify_one();
+        } else if data.hands.len() < data.limit && !data.hands.iter().any(|h| h.doing == Doing::Joining) {
+            self.hire(&mut data, Doing::Joining);
+        }
+    }
+
+    fn hire(self: &Arc<Self>, data: &mut Data, doing: Doing) {
+        let mut line = Line::new(self.connector.clone());
+        if let Some(pauses) = &self.pauses {
+            line = line.with_pauses(pauses.clone());
+        }
+        let id = next_id();
+        data.hands.push(Hand { id, doing, lost: line.lost() });
+        self.runtime.spawn(self.clone().work(id, line, doing == Doing::Joining));
+    }
+
+    fn next(&self, me: u64) -> Next {
         self.change(|d| {
-            d.sweeping = false;
-            if let Some(i) = d.items.iter_mut().find(|i| matches!(i.state, State::Waiting)) {
+            let busy: HashSet<_> = d.items.iter().filter(|i| matches!(i.state, State::Running)).map(Item::target).collect();
+            // Two files for the same place come one after the other.
+            if let Some(at) = d.items.iter().position(|i| matches!(i.state, State::Waiting) && (busy.is_empty() || !busy.contains(&i.target()))) {
+                d.set(me, Doing::Working);
+                if let Some(pack) = d.gather(at, busy) {
+                    return Next::Pack(pack);
+                }
+                let i = &mut d.items[at];
                 if let Some(work) = i.work() {
                     i.state = State::Running;
                     return Next::File { id: i.id, work, progress: i.progress.clone(), folders: i.folders.clone() };
                 }
             }
             match d.rubbish.pop_front() {
-                Some(work) => {
-                    d.sweeping = true;
-                    Next::Rubbish(work)
+                Some(rubbish) => {
+                    d.set(me, Doing::Sweeping);
+                    Next::Rubbish(rubbish)
                 }
-                None => Next::Nothing,
+                None => {
+                    d.set(me, Doing::Waiting);
+                    Next::Nothing
+                }
             }
         })
     }
 
-    async fn work(self: Arc<Self>) {
-        let mut line = Line::new(self.connector.clone());
-        if let Some(pauses) = &self.pauses {
-            line = line.with_pauses(pauses.clone());
+    async fn work(self: Arc<Self>, me: u64, mut line: Line, joining: bool) {
+        if joining {
+            // Before taking anything on: if the server has enough of us, nobody needs to notice.
+            if let Err(e) = line.remote().await {
+                self.change(|d| {
+                    d.hands.retain(|h| h.id != me);
+                    d.limit = d.hands.len().max(1);
+                    d.refused = !e.is_transient();
+                });
+                return self.start();
+            }
         }
-        self.data().lost = Some(line.lost());
         loop {
-            match self.next() {
+            match self.next(me) {
                 Next::File { id, mut work, progress, folders } => {
+                    self.get_going(&mut line, async { progress.cancelled().await }).await;
                     let result = self.transfer(&mut line, id, &mut work, &progress, &folders).await;
-                    self.settle(id, work, result);
+                    if self.settle(me, id, work, result) {
+                        break;
+                    }
                 }
-                Next::Rubbish(mut work) => {
+                Next::Pack(mut pack) => {
+                    self.get_going(&mut line, std::future::pending()).await;
+                    let result = pack.run(&mut line).await;
+                    if self.settle_pack(me, pack, result) {
+                        break;
+                    }
+                }
+                Next::Rubbish(rubbish) => {
                     // If it does not work, a hidden file stays behind. That is no reason to bother anybody.
-                    let _ = work.discard(&mut line).await;
+                    let _ = match rubbish {
+                        Rubbish::File(mut work) => work.discard(&mut line).await,
+                        Rubbish::Pack(mut pack) => pack.discard(&mut line).await,
+                    };
                 }
                 Next::Nothing => {
                     if tokio::time::timeout(LINGER, self.wake.notified()).await.is_err() {
                         let mut data = self.data();
-                        if data.rubbish.is_empty() && !data.items.iter().any(|i| i.state.is_active()) {
-                            data.worker = false;
+                        if data.rubbish.is_empty() && !data.is_waiting() {
+                            data.hands.retain(|h| h.id != me);
                             break;
                         }
                     }
@@ -454,6 +599,20 @@ impl Inner {
             }
         }
         line.close().await;
+        // Whatever came in while this one was leaving.
+        self.start();
+    }
+
+    /// Others join in only once a connection is there. The first one must not have to compete with them for it.
+    async fn get_going(self: &Arc<Self>, line: &mut Line, called_off: impl Future<Output = ()>) {
+        if !line.is_open() {
+            tokio::select! {
+                _ = called_off => return,
+                // If this fails, the transfer itself tries again and tells about it.
+                r = line.remote() => if r.is_err() { return },
+            }
+        }
+        self.call_for_help();
     }
 
     async fn transfer(&self, line: &mut Line, id: u64, work: &mut Work, progress: &Progress, folders: &[String]) -> Result<()> {
@@ -514,9 +673,11 @@ impl Inner {
         work.run(line, progress).await
     }
 
-    fn settle(&self, id: u64, work: Work, result: Result<()>) {
+    /// Returns whether this one should leave, because others get along better with the server.
+    fn settle(&self, me: u64, id: u64, work: Work, result: Result<()>) -> bool {
         self.change(|d| {
-            let Some(at) = d.items.iter().position(|i| i.id == id) else { return };
+            let Some(at) = d.items.iter().position(|i| i.id == id) else { return false };
+            let leave = matches!(&result, Err(e) if e.is_about_connection()) && d.leave(me);
             let item = &mut d.items[at];
             item.state = match result {
                 Ok(()) if matches!(item.state, State::Skipped) => State::Skipped,
@@ -526,18 +687,68 @@ impl Inner {
                     State::Done
                 }
                 Err(Error::Cancelled) => State::Stopped,
+                Err(_) if leave => if item.progress.is_cancelled() { State::Stopped } else { State::Waiting },
                 Err(e) => State::Failed(Arc::new(e)),
             };
             if !matches!(item.state, State::Done | State::Skipped) {
                 item.work = Some(work);
             }
-            // Without a connection, the others would only fail one after the other.
             if let State::Failed(e) = item.state.clone() {
-                if e.is_about_connection() {
-                    d.items.iter_mut().filter(|i| matches!(i.state, State::Waiting)).for_each(|i| i.state = State::Failed(e.clone()));
+                d.give_up(&e);
+            }
+            leave
+        })
+    }
+
+    fn settle_pack(&self, me: u64, mut pack: Pack, result: Result<()>) -> bool {
+        self.change(|d| {
+            let leave = matches!(&result, Err(e) if e.is_about_connection()) && d.leave(me);
+            let trouble = result.err().map(Arc::new);
+            let mut parts: HashMap<u64, Part> = std::mem::take(&mut pack.parts).into_iter().map(|p| (p.id, p)).collect();
+            for item in &mut d.items {
+                let Some(part) = parts.remove(&item.id) else { continue };
+                item.state = match &trouble {
+                    _ if part.fate == Fate::Placed => {
+                        item.size = Some(item.progress.done());
+                        State::Done
+                    }
+                    _ if item.progress.is_cancelled() => State::Stopped,
+                    Some(e) if e.is_about_connection() && !leave => State::Failed(e.clone()),
+                    _ => State::Waiting,
+                };
+                if matches!(item.state, State::Waiting) {
+                    item.progress.set(0);
+                    // The usual way finds out what is wrong, if anything is.
+                    item.pack = item.pack.take().filter(|_| leave && part.fate == Fate::Open);
                 }
             }
-        });
+            if let Some(e) = trouble.filter(|_| !leave) {
+                d.give_up(&e);
+            }
+            if pack.has_leftovers() {
+                d.rubbish.push_back(Rubbish::Pack(pack));
+            }
+            leave
+        })
+    }
+}
+
+impl Data {
+    /// A connection is gone for good. If others are left, they do the rest.
+    fn leave(&mut self, me: u64) -> bool {
+        if !self.hands.iter().any(|h| h.id != me && h.doing != Doing::Joining) {
+            return false;
+        }
+        self.hands.retain(|h| h.id != me);
+        self.limit = self.hands.len();
+        true
+    }
+
+    /// Without a connection, the others would only fail one after the other.
+    fn give_up(&mut self, e: &Arc<Error>) {
+        if e.is_about_connection() {
+            self.items.iter_mut().filter(|i| matches!(i.state, State::Waiting)).for_each(|i| i.state = State::Failed(e.clone()));
+        }
     }
 }
 
@@ -698,14 +909,14 @@ pub(crate) fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
 }
 
 impl Inner {
-    async fn prepare(&self, order: Order, progress: &Progress) -> Result<Vec<Item>> {
+    async fn prepare(self: &Arc<Self>, order: Order, progress: &Progress) -> Result<Vec<Item>> {
         tokio::select! {
             _ = progress.cancelled() => Err(Error::Cancelled),
             r = self.plan(order, progress) => r,
         }
     }
 
-    async fn plan(&self, order: Order, progress: &Progress) -> Result<Vec<Item>> {
+    async fn plan(self: &Arc<Self>, order: Order, progress: &Progress) -> Result<Vec<Item>> {
         let (direction, to, search) = match order {
             Order::Up { what, to } => {
                 let p = progress.clone();
@@ -756,6 +967,7 @@ impl Inner {
             overwrite,
             folders: Vec::new(),
             work: None,
+            pack: None,
         };
         let old = |found: &Found| {
             let on_the_way = coming.get(&(side.path(&found.folder), found.entry.name.clone())).map(|size| (Kind::File, *size, None));
@@ -820,6 +1032,10 @@ impl Inner {
             });
         }
 
+        if direction == Direction::Up {
+            self.suggest_archive(&to, &mut items).await?;
+        }
+
         // Only now, so that calling it off leaves nothing behind.
         let mut refused: HashMap<String, Arc<Error>> = HashMap::new();
         for folder in &missing {
@@ -838,6 +1054,7 @@ impl Inner {
             for i in items.iter_mut().filter(|i| i.to == path) {
                 empty = false;
                 // Trying again then begins with the folder.
+                i.pack = None;
                 i.folders = (1..=folder.split('/').count()).map(|n| side.path(&folder.split('/').take(n).collect::<Vec<_>>().join("/"))).collect();
                 if matches!(i.state, State::Waiting) {
                     i.state = State::Failed(error.clone());
@@ -850,6 +1067,25 @@ impl Inner {
             }
         }
         Ok(items)
+    }
+
+    /// If there are very many small files and the server can unpack an archive, the user decides.
+    async fn suggest_archive(self: &Arc<Self>, to: &str, items: &mut [Item]) -> Result<()> {
+        let small = |i: &&mut Item| matches!((&i.state, &i.source), (State::Waiting, Source::Here(_))) && i.size.is_some_and(|s| s <= pack::SMALL);
+        let count = items.iter_mut().filter(small).count();
+        if count < pack::WORTH {
+            return Ok(());
+        }
+        // On its own, so that it also cleans up behind itself if the order is called off meanwhile.
+        let (browser, folder) = (self.browser.clone(), to.to_string());
+        let mode = self.runtime.spawn(async move { browser.unpacks(&folder).await }).await.expect("does not panic");
+        // If this has not worked, there still is the usual way.
+        let Ok(Some(mode)) = mode else { return Ok(()) };
+        if self.ask.archive(count).await.ok_or(Error::Cancelled)? {
+            let base: Arc<str> = to.into();
+            items.iter_mut().filter(small).for_each(|i| i.pack = Some((base.clone(), mode)));
+        }
+        Ok(())
     }
 }
 
