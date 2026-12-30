@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.3
+
+- A button next to the search shows the newest state of the folder on the server
+
 ## 1.1.2
 
 - Deletes folders with many files much faster, and shows how many are gone

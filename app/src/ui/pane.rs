@@ -106,6 +106,9 @@ impl Pane {
             top.append(&finding);
             if pc {
                 top.append(&symbol("folder-open-symbolic", &t("Open another folder"), on(weak, |p| p.choose_folder())));
+            } else {
+                // This PC tells by itself when something changes. A server does not.
+                top.append(&symbol("view-refresh-symbolic", &t("Refresh"), on(weak, |p| p.reload())));
             }
             top.append(&symbol("folder-new-symbolic", &t("New folder"), on(weak, |p| p.with_owner(|o| o.new_folder(p)))));
             b.append(&top);
