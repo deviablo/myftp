@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::fs;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -211,7 +211,7 @@ async fn produce(parts: &mut [Part], mode: u32, mut to: DuplexStream, total: &Pr
             continue;
         }
         // Nobody listens any more. Why, the other side knows.
-        if to.write_all(&header(&i.to_string(), mode, length)).await.is_err() {
+        if to.write_all(&header(&i.to_string(), mode, length, seconds(stamp.1))).await.is_err() {
             return;
         }
         let (mut left, mut whole) = (length as usize, true);
@@ -249,12 +249,17 @@ async fn produce(parts: &mut [Part], mode: u32, mut to: DuplexStream, total: &Pr
     }
 }
 
+/// As many as fit into an archive.
+fn seconds(at: Option<SystemTime>) -> u64 {
+    at.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs()).min(0o77_777_777_777)
+}
+
 fn padding(length: u64) -> usize {
     (BLOCK - (length % BLOCK as u64) as usize) % BLOCK
 }
 
 /// Of one file in an archive, in the form every `tar` since 1988 understands.
-fn header(name: &str, mode: u32, length: u64) -> [u8; BLOCK] {
+fn header(name: &str, mode: u32, length: u64, modified: u64) -> [u8; BLOCK] {
     let mut h = [0; BLOCK];
     let mut put = |at: usize, text: &str| h[at..at + text.len()].copy_from_slice(text.as_bytes());
     put(0, name);
@@ -262,7 +267,7 @@ fn header(name: &str, mode: u32, length: u64) -> [u8; BLOCK] {
     put(108, "0000000");
     put(116, "0000000");
     put(124, &format!("{length:011o}"));
-    put(136, "00000000000");
+    put(136, &format!("{modified:011o}"));
     // The checksum counts itself as spaces.
     put(148, "        ");
     put(156, "0");
@@ -326,7 +331,7 @@ async fn try_out(remote: &mut dyn Remote, folder: &str) -> Result<Option<u32>> {
     let (usual, unpacked) = (join(folder, "usual"), join(folder, "unpacked"));
     remote.write(&usual, 0, &mut tokio::io::empty(), &Progress::default()).await?;
     let Some(mode) = remote.stat(&usual).await?.mode.map(|m| m & 0o777) else { return Ok(None) };
-    let archive = [&header("unpacked", mode, TEXT.len() as u64), TEXT, &[0; BLOCK][..padding(TEXT.len() as u64)], &[0; 2 * BLOCK]].concat();
+    let archive = [&header("unpacked", mode, TEXT.len() as u64, seconds(Some(SystemTime::now()))), TEXT, &[0; BLOCK][..padding(TEXT.len() as u64)], &[0; 2 * BLOCK]].concat();
     match tokio::time::timeout(PATIENCE, remote.unpack(folder, Box::new(std::io::Cursor::new(archive)))).await {
         Ok(result) => result?,
         Err(_) => return Ok(None),
@@ -341,7 +346,7 @@ mod tests {
 
     #[test]
     fn an_archive_as_tar_wants_it() {
-        let h = header("7", 0o644, 1000);
+        let h = header("7", 0o644, 1000, 0);
         assert_eq!((&h[..2], &h[100..108], &h[124..136], &h[257..265]), (&b"7\0"[..], &b"0000644\0"[..], &b"00000001750\0"[..], &b"ustar\x0000"[..]));
         let sum: u32 = h.iter().enumerate().map(|(i, b)| if (148..156).contains(&i) { 32 } else { u32::from(*b) }).sum();
         assert_eq!(&h[148..156], format!("{sum:06o}\0 ").as_bytes());

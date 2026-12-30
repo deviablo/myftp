@@ -267,6 +267,10 @@ impl russh_sftp::server::Handler for Files {
         if let Some(mode) = attrs.permissions {
             std::fs::set_permissions(self.real(&path), std::fs::Permissions::from_mode(mode)).map_err(code)?;
         }
+        if let Some(at) = attrs.mtime {
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(at.into());
+            std::fs::File::options().write(true).open(self.real(&path)).and_then(|f| f.set_modified(at)).map_err(code)?;
+        }
         Ok(ok(id))
     }
 

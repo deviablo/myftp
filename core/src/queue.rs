@@ -34,6 +34,50 @@ pub enum Order {
     Up { what: Vec<PathBuf>, to: String },
     /// `what` is part of a listing of `from`.
     Down { from: String, what: Vec<Entry>, to: PathBuf },
+    /// What was picked from a [`Comparison`].
+    Picked(Picked),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// Missing on the other side.
+    New,
+    Changed,
+    /// Also changed, but the one on the other side is newer.
+    Older,
+}
+
+/// A file that is not the same on both sides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Difference {
+    /// Relative to the folders that were compared.
+    pub path: String,
+    pub size: Option<u64>,
+    pub change: Change,
+}
+
+/// What an order would really have to transfer.
+#[derive(Debug, Clone)]
+pub struct Comparison {
+    /// Sorted by path.
+    pub differences: Vec<Difference>,
+    found: Gathered,
+}
+
+/// Replaces without asking, because this was decided when looking at the differences.
+#[derive(Debug, Clone)]
+pub struct Picked(Box<Gathered>);
+
+impl Comparison {
+    /// An order for the differences that `keep` agrees to.
+    pub fn pick(mut self, keep: impl Fn(&Difference) -> bool) -> Order {
+        let kept: HashSet<&str> = self.differences.iter().filter(|d| keep(d)).map(|d| d.path.as_str()).collect();
+        self.found.search.files.retain(|f| kept.contains(f.path().as_str()));
+        // Folders that nothing goes into are not needed either.
+        let files = &self.found.search.files;
+        self.found.missing.retain(|m| files.iter().any(|f| f.folder == *m || f.folder.strip_prefix(m.as_str()).is_some_and(|r| r.starts_with('/'))));
+        Order::Picked(Picked(Box::new(self.found)))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -178,7 +222,7 @@ struct Item {
     pack: Option<(Arc<str>, u32)>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 enum Source {
     Here(PathBuf),
     There(String),
@@ -304,6 +348,14 @@ impl Queue {
         match result {
             Err(Error::Cancelled) => Ok(()),
             result => result,
+        }
+    }
+
+    /// Finds out what an order would have to transfer, without doing it. `progress` counts what was looked at.
+    pub async fn compare(&self, order: Order, progress: &Progress) -> Result<Comparison> {
+        tokio::select! {
+            _ = progress.cancelled() => Err(Error::Cancelled),
+            r = self.0.compare(order, progress) => r,
         }
     }
 
@@ -798,15 +850,37 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 }
 
 /// Something that was found, with the folder it goes to relative to the target.
+#[derive(Debug, Clone)]
 struct Found {
     folder: String,
     entry: Entry,
     source: Source,
     /// Why it cannot be transferred.
-    problem: Option<Error>,
+    problem: Option<Arc<Error>>,
 }
 
-#[derive(Default)]
+impl Found {
+    /// Relative to the target.
+    fn path(&self) -> String {
+        if self.folder.is_empty() { self.entry.name.clone() } else { join(&self.folder, &self.entry.name) }
+    }
+}
+
+/// Both sides of an order.
+#[derive(Debug, Clone)]
+struct Gathered {
+    direction: Direction,
+    to: String,
+    search: Search,
+    /// What is already there, by folder, as far as it matters.
+    there: HashMap<String, HashMap<String, Entry>>,
+    /// Folders that have to be created.
+    missing: Vec<String>,
+    /// Folders in whose place there is a file.
+    blocked: HashSet<String>,
+}
+
+#[derive(Debug, Clone, Default)]
 struct Search {
     /// Relative to the target, every folder after the one it is in.
     folders: Vec<String>,
@@ -817,7 +891,7 @@ impl Search {
     /// Notes one entry. Returns the folder to go on in, if it is one.
     fn note(&mut self, folder: &str, entry: Entry, source: Source, top: bool) -> Option<String> {
         if !is_safe_name(&entry.name) {
-            self.files.push(Found { folder: folder.into(), entry, source: Source::Nothing, problem: Some(Error::BadName) });
+            self.files.push(Found { folder: folder.into(), entry, source: Source::Nothing, problem: Some(Arc::new(Error::BadName)) });
             return None;
         }
         match entry.kind {
@@ -853,7 +927,9 @@ fn search_here(what: Vec<PathBuf>, progress: &Progress) -> Result<Search> {
         if progress.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        for entry in local::list(&path)? {
+        let inside = local::list(&path)?;
+        progress.set(progress.done() + inside.len() as u64);
+        for entry in inside {
             let path = path.join(&entry.name);
             pile.extend(search.note(&own, entry, Source::Here(path.clone()), false).map(|own| (path, own)));
         }
@@ -878,7 +954,9 @@ async fn search_there(browser: &Browser, from: String, what: Vec<Entry>, progres
         if search.files.len() + search.folders.len() > crate::sftp::MANY {
             return Err(Error::Server("the folder never ends".into()));
         }
-        for entry in browser.list(&path).await? {
+        let inside = browser.list(&path).await?;
+        progress.set(progress.done() + inside.len() as u64);
+        for entry in inside {
             let path = join(&path, &entry.name);
             pile.extend(search.note(&own, entry, Source::There(path.clone()), false).map(|own| (path, own)));
         }
@@ -892,6 +970,28 @@ fn names(entries: Vec<Entry>) -> HashMap<String, Entry> {
 
 fn split(relative: &str) -> (&str, &str) {
     relative.rsplit_once('/').unwrap_or(("", relative))
+}
+
+/// As far as a time without its zone can be off.
+const ZONES: Duration = Duration::from_secs(14 * 3600);
+/// Some keep only every other second.
+const COARSE: Duration = Duration::from_secs(2);
+
+/// Whether `new` has to be transferred if `old` is already there.
+fn change(new: &Entry, old: &Entry, slack: Duration) -> Option<Change> {
+    let sizes = matches!((new.size, old.size), (Some(a), Some(b)) if a != b);
+    // By how much the first one is later.
+    let later = |a: &Entry, b: &Entry| a.modified?.duration_since(b.modified?).ok();
+    if sizes {
+        let older = later(old, new).is_some_and(|d| d > COARSE + slack);
+        return Some(if older { Change::Older } else { Change::Changed });
+    }
+    let newer = match later(new, old) {
+        Some(d) => d + slack > COARSE,
+        None => later(old, new).is_some_and(|d| d < slack),
+    };
+    // Without any time and size there is nothing to go by.
+    (newer || new.size.is_none() || old.size.is_none()).then_some(Change::Changed)
 }
 
 /// `photo.jpg` becomes `photo (2).jpg`.
@@ -916,7 +1016,8 @@ impl Inner {
         }
     }
 
-    async fn plan(self: &Arc<Self>, order: Order, progress: &Progress) -> Result<Vec<Item>> {
+    /// Looks at both sides.
+    async fn gather(&self, order: Order, progress: &Progress) -> Result<Gathered> {
         let (direction, to, search) = match order {
             Order::Up { what, to } => {
                 let p = progress.clone();
@@ -926,10 +1027,9 @@ impl Inner {
                 let to = to.to_str().ok_or(Error::BadName)?.to_string();
                 (Direction::Down, to, search_there(&self.browser, from, what, progress).await?)
             }
+            Order::Picked(Picked(found)) => return Ok(*found),
         };
         let side = Side::of(direction, &to, &self.browser);
-
-        // What is already there, as far as it matters.
         let mut there = HashMap::from([(String::new(), names(side.list("").await?))]);
         let mut missing = Vec::new();
         let mut blocked = HashSet::new();
@@ -942,15 +1042,44 @@ impl Inner {
             match there.get(above).and_then(|t| t.get(name)).map(|e| e.kind) {
                 Some(Kind::Folder) => {
                     let inside = side.list(folder).await?;
+                    progress.set(progress.done() + inside.len() as u64);
                     there.insert(folder.clone(), names(inside));
                 }
                 Some(_) => {
-                    // A file is in the place of the folder.
                     blocked.insert(folder.clone());
                 }
                 None => missing.push(folder.clone()),
             }
         }
+        Ok(Gathered { direction, to, search, there, missing, blocked })
+    }
+
+    async fn compare(&self, order: Order, progress: &Progress) -> Result<Comparison> {
+        let mut found = self.gather(order, progress).await?;
+        // Without precise times, what could be newer counts as changed. Once too often is better than never.
+        let slack = if self.browser.lists_time().await? { Duration::ZERO } else { ZONES };
+        let Gathered { search, there, blocked, .. } = &mut found;
+        let mut differences = Vec::new();
+        search.files.retain(|f| {
+            if f.problem.is_some() || matches!(f.source, Source::Nothing) || blocked.contains(&f.folder) {
+                return false;
+            }
+            let change = match there.get(&f.folder).and_then(|t| t.get(&f.entry.name)) {
+                None => Some(Change::New),
+                Some(old) if old.kind == Kind::File => change(&f.entry, old, slack),
+                Some(_) => None,
+            };
+            differences.extend(change.map(|change| Difference { path: f.path(), size: f.entry.size, change }));
+            change.is_some()
+        });
+        differences.sort_by_cached_key(|d| (d.path.to_lowercase(), d.path.clone()));
+        Ok(Comparison { differences, found })
+    }
+
+    async fn plan(self: &Arc<Self>, order: Order, progress: &Progress) -> Result<Vec<Item>> {
+        let decided = matches!(order, Order::Picked(_));
+        let Gathered { direction, to, search, there, missing, blocked } = self.gather(order, progress).await?;
+        let side = Side::of(direction, &to, &self.browser);
         // What is still on its way there counts, too.
         let coming: HashMap<(String, String), Option<u64>> = self.data().items.iter().filter(|i| i.direction == direction && i.state.is_active()).map(|i| ((i.to.clone(), i.name.clone()), i.size)).collect();
 
@@ -974,7 +1103,7 @@ impl Inner {
             on_the_way.or_else(|| there.get(&found.folder).and_then(|t| t.get(&found.entry.name)).map(|e| (e.kind, e.size, e.modified)))
         };
         let mut clashes = search.files.iter().filter(|f| f.problem.is_none() && !matches!(f.source, Source::Nothing) && !blocked.contains(&f.folder) && matches!(old(f), Some((Kind::File, ..)))).count();
-        let mut for_all = None;
+        let mut for_all = decided.then_some(Answer::Replace);
         // Names this order takes, so that two copies do not get the same one.
         let mut taken: HashSet<(String, String)> = search.files.iter().map(|f| (f.folder.clone(), f.entry.name.clone())).collect();
         let mut items = Vec::new();
@@ -990,7 +1119,7 @@ impl Inner {
             }
             let name = found.entry.name.clone();
             if let Some(problem) = found.problem.take() {
-                items.push(item(&found, name, false, State::Failed(Arc::new(problem))));
+                items.push(item(&found, name, false, State::Failed(problem)));
                 continue;
             }
             if matches!(found.source, Source::Nothing) {
@@ -1092,6 +1221,31 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_has_changed() {
+        let entry = |size: u64, at: u64| Entry { name: "a".into(), kind: Kind::File, link: None, size: Some(size), modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(at)), mode: None };
+        let hour = 3600;
+        for (new, old, precise, vague) in [
+            // The same. Without a precise time, it could still have been changed a moment ago.
+            ((5, 100 * hour), (5, 100 * hour), None, Some(Change::Changed)),
+            ((5, 100 * hour + 1), (5, 100 * hour), None, Some(Change::Changed)),
+            ((5, 100 * hour + 9), (5, 100 * hour), Some(Change::Changed), Some(Change::Changed)),
+            // Uploaded long after it was last changed
+            ((5, 100 * hour), (5, 101 * hour), None, Some(Change::Changed)),
+            ((5, 100 * hour), (5, 200 * hour), None, None),
+            // Another size
+            ((6, 200 * hour), (5, 100 * hour), Some(Change::Changed), Some(Change::Changed)),
+            ((6, 100 * hour), (5, 101 * hour), Some(Change::Older), Some(Change::Changed)),
+            ((6, 100 * hour), (5, 200 * hour), Some(Change::Older), Some(Change::Older)),
+        ] {
+            let (a, b) = (entry(new.0, new.1), entry(old.0, old.1));
+            assert_eq!((change(&a, &b, Duration::ZERO), change(&a, &b, ZONES)), (precise, vague), "{new:?} {old:?}");
+        }
+        let timeless = |size: Option<u64>| Entry { size, modified: None, ..entry(0, 0) };
+        assert_eq!(change(&timeless(Some(5)), &timeless(Some(5)), Duration::ZERO), None);
+        assert_eq!(change(&timeless(Some(5)), &timeless(None), Duration::ZERO), Some(Change::Changed));
+    }
 
     #[test]
     fn names_for_a_second_copy() {

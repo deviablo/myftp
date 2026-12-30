@@ -108,6 +108,7 @@ fn actions(app: &adw::Application, ui: &Rc<Ui>) {
     add("quit", &["<Control>q"], |ui| ui.window.close());
     add("close", &["<Control>w"], |ui| ui.window.close());
     add("transfers", &["<Control>t"], |ui| ui.show_transfers());
+    add("compare", &[], |ui| ui.compare());
     add("refresh", &["F5", "<Control>r"], |ui| ui.refresh());
     let hidden = gio::SimpleAction::new_stateful("hidden", None, &false.to_variant());
     let u = ui.clone();

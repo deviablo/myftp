@@ -8,8 +8,8 @@ Ein einfacher FTP-Client für Linux: links dein PC, rechts der Server. Er sprich
 
 | Dein System | Datei |
 | --- | --- |
-| Ubuntu, Linux Mint, Pop!_OS, Debian | **[.deb herunterladen](https://github.com/deviablo/myftp/releases/download/v1.1.4/my-ftp_1.1.4_amd64.deb)** |
-| Fedora, openSUSE | **[.rpm herunterladen](https://github.com/deviablo/myftp/releases/download/v1.1.4/my-ftp-1.1.4-1.x86_64.rpm)** |
+| Ubuntu, Linux Mint, Pop!_OS, Debian | **[.deb herunterladen](https://github.com/deviablo/myftp/releases/download/v1.2.0/my-ftp_1.2.0_amd64.deb)** |
+| Fedora, openSUSE | **[.rpm herunterladen](https://github.com/deviablo/myftp/releases/download/v1.2.0/my-ftp-1.2.0-1.x86_64.rpm)** |
 
 Unsicher, wie es weitergeht? Siehe [Installieren](#installieren).
 
@@ -17,7 +17,8 @@ Unsicher, wie es weitergeht? Siehe [Installieren](#installieren).
 
 ## Was er kann
 
-- **Zwei Hälften:** Zieh Dateien von einer Seite auf die andere oder aus dem Dateimanager herein.
+- **Zwei Hälften:** Zieh Dateien von einer Seite auf die andere oder aus dem Dateimanager herein. Auf derselben Seite verschiebst du sie so in einen anderen Ordner.
+- **Gleicht Ordner ab:** Zeigt, was neu ist oder sich geändert hat, und überträgt nur das. Gelöscht wird dabei nie etwas.
 - **Auf dem Server bearbeiten:** Öffnet eine Datei in deinem eigenen Editor und lädt sie bei jedem Speichern hoch.
 - **Findet den Weg selbst:** Versucht zuerst SFTP, dann FTPS. Unverschlüsseltes FTP gibt es nur, wenn du es auswählst.
 - **Schnell bei vielen Dateien:** Überträgt bis zu vier Dateien gleichzeitig. Über SFTP kann ein Server, der auch Befehle ausführt, Hunderte kleine Dateien als ein Archiv annehmen und selbst entpacken. Die App findet das heraus und fragt vorher.
@@ -37,9 +38,9 @@ Nötig sind GTK 4.14 und libadwaita 1.5, zum Beispiel ab Ubuntu 24.04, Debian 13
 2. Öffne die Datei mit einem Doppelklick und wähle „Installieren“. Klappt das nicht, öffne ein Terminal und gib den Befehl für dein System ein:
 
 ```sh
-sudo apt install ~/Downloads/my-ftp_1.1.4_amd64.deb         # Ubuntu, Linux Mint, Pop!_OS, Debian
-sudo dnf install ~/Downloads/my-ftp-1.1.4-1.x86_64.rpm      # Fedora
-sudo zypper install --allow-unsigned-rpm ~/Downloads/my-ftp-1.1.4-1.x86_64.rpm  # openSUSE
+sudo apt install ~/Downloads/my-ftp_1.2.0_amd64.deb         # Ubuntu, Linux Mint, Pop!_OS, Debian
+sudo dnf install ~/Downloads/my-ftp-1.2.0-1.x86_64.rpm      # Fedora
+sudo zypper install --allow-unsigned-rpm ~/Downloads/my-ftp-1.2.0-1.x86_64.rpm  # openSUSE
 ```
 
 3. Öffne „My FTP“ über das App-Menü.

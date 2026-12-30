@@ -1,5 +1,6 @@
 //! The window: what it remembers, how it connects, and the questions it asks.
 
+mod compare;
 mod form;
 mod home;
 mod pane;
@@ -208,6 +209,13 @@ impl Ui {
         }
     }
 
+    pub fn compare(&self) {
+        let page = self.page.borrow().clone();
+        if let Some(p) = page.filter(|p| self.nav.visible_page().as_ref() == Some(&p.page)) {
+            p.compare();
+        }
+    }
+
     pub fn show_transfers(&self) {
         if self.nav.visible_page().as_ref() != Some(&self.transfers.page) {
             self.nav.push(&self.transfers.page);
@@ -276,6 +284,13 @@ impl Ui {
         let toast = adw::Toast::new(text);
         toast.set_use_markup(false);
         toast.set_timeout((3 + text.len() as u32 / 25).min(12));
+        self.toasts.add_toast(toast);
+    }
+
+    /// The same with a way back.
+    pub fn say_undo(&self, text: &str, undo: impl Fn() + 'static) {
+        let toast = adw::Toast::builder().title(text).use_markup(false).button_label(t("Undo")).timeout(8).build();
+        toast.connect_button_clicked(move |_| undo());
         self.toasts.add_toast(toast);
     }
 

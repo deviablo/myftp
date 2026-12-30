@@ -28,6 +28,8 @@ pub(crate) struct Ftp {
     mlst: bool,
     /// Tells the exact time of a file, even if the listing does not. Assumed until it refuses.
     mdtm: bool,
+    /// Lets us set the time of a file.
+    mfmt: bool,
     /// The real folders in a folder, for deleting.
     folders: HashMap<String, HashSet<String>>,
     /// An answer is missing or does not match its question any more. Nothing after that could be trusted.
@@ -84,7 +86,7 @@ impl Ftp {
             let _ = ftp.opts("UTF8", Some("ON")).await;
         }
         ftp.transfer_type(FileType::Binary).await.map_err(map)?;
-        Ok(Ftp { ftp, encrypted, names, mlst, mdtm: true, folders: HashMap::new(), broken: false })
+        Ok(Ftp { ftp, encrypted, names, mlst, mdtm: true, mfmt: has("MFMT"), folders: HashMap::new(), broken: false })
     }
 
     /// Everything a listing command has to say, line by line.
@@ -277,6 +279,18 @@ fn facts(line: &str) -> Option<Entry> {
         entry.size = None;
     }
     Some(entry)
+}
+
+/// `YYYYMMDDhhmmss`, the way back from [`time`].
+fn stamp(seconds: u64) -> String {
+    // Days in years that begin in March, so that the odd day of a leap year is the last one.
+    let (days, s) = (seconds / 86400 + 719_468, seconds % 86400);
+    let (era, day) = (days / 146_097, days % 146_097);
+    let year = (day - day / 1460 + day / 36524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let (d, m) = (day - (153 * month + 2) / 5 + 1, if month < 10 { month + 3 } else { month - 9 });
+    format!("{:04}{m:02}{d:02}{:02}{:02}{:02}", era * 400 + year + u64::from(m <= 2), s / 3600, s / 60 % 60, s % 60)
 }
 
 /// `YYYYMMDDHHMMSS`, always in UTC.
@@ -542,6 +556,24 @@ impl Remote for Ftp {
         self.mlst || self.mdtm
     }
 
+    fn lists_time(&self) -> bool {
+        self.mlst
+    }
+
+    async fn set_modified(&mut self, path: &str, at: SystemTime) -> Result<()> {
+        check(path)?;
+        if !self.mfmt {
+            return Err(Error::Unsupported);
+        }
+        let at = at.duration_since(UNIX_EPOCH).map_err(|_| Error::Unsupported)?.as_secs();
+        let result = answer(&mut self.broken, self.ftp.custom_command(format!("MFMT {} {path}", stamp(at)), &[Status::File])).await.map(drop);
+        // Not once more for every file.
+        if matches!(result, Err(Error::Unsupported)) {
+            self.mfmt = false;
+        }
+        result
+    }
+
     fn is_broken(&self) -> bool {
         self.broken
     }
@@ -598,6 +630,14 @@ pub(crate) fn keep_line_open(stream: &TcpStream) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn times_there_and_back() {
+        for (seconds, text) in [(0, "19700101000000"), (951_782_400, "20000229000000"), (1_767_323_045, "20260102030405"), (4_107_542_399, "21000228235959"), (4_107_542_400, "21000301000000"), (1_798_761_599, "20261231235959")] {
+            assert_eq!(stamp(seconds), text);
+            assert_eq!(time(text), Some(UNIX_EPOCH + Duration::from_secs(seconds)));
+        }
+    }
 
     #[test]
     fn modern_listing() {

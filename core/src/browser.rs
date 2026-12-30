@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, MutexGuard};
 
 use crate::tree::remove_all;
-use crate::{pack, Connector, Entry, Error, Kind, Line, Progress, Protocol, Result, Upload};
+use crate::{pack, path, Connector, Entry, Error, Kind, Line, Progress, Protocol, Result, Upload};
 
 /// The connection somebody is looking through. It comes back by itself, and can be used from several places,
 /// one after the other. Transfers have their own, so that looking around never has to wait for them.
@@ -82,6 +82,26 @@ impl Browser {
 
     pub async fn rename(&self, from: &str, to: &str) -> Result<()> {
         once!(self, rename(from, to))
+    }
+
+    /// Moves things from one folder to another one. Returns those that stay because the name is taken there.
+    pub async fn move_into(&self, from: &str, names: &[String], to: &str) -> Result<Vec<String>> {
+        let mut taken = Vec::new();
+        for name in names {
+            if !path::is_safe_name(name) {
+                return Err(Error::BadName);
+            }
+            match self.rename(&path::join(from, name), &path::join(to, name)).await {
+                Err(Error::Exists) => taken.push(name.clone()),
+                result => result?,
+            }
+        }
+        Ok(taken)
+    }
+
+    /// Whether times in listings are precise and in a known time zone. Only known once connected.
+    pub(crate) async fn lists_time(&self) -> Result<bool> {
+        Ok(self.ready().await?.line.remote().await?.lists_time())
     }
 
     pub async fn set_mode(&self, path: &str, mode: u32) -> Result<()> {

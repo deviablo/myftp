@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use tokio::fs;
@@ -112,6 +112,10 @@ impl Remote for Pretend {
 
     async fn set_mode(&mut self, path: &str, mode: u32) -> Result<()> {
         fs::set_permissions(self.real(path)?, std::fs::Permissions::from_mode(mode)).await.map_err(local::plain)
+    }
+
+    async fn set_modified(&mut self, path: &str, at: SystemTime) -> Result<()> {
+        local::set_modified(&self.real(path)?, at).map_err(local::plain)
     }
 
     async fn read(&mut self, path: &str, offset: u64, to: &mut (dyn AsyncWrite + Send + Unpin), progress: &Progress) -> Result<()> {

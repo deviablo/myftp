@@ -1,3 +1,5 @@
+use std::time::SystemTime;
+
 use async_trait::async_trait;
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -63,6 +65,14 @@ pub trait Remote: Send {
     /// Whether the time from `stat` is precise enough to notice every change.
     fn tells_time(&self) -> bool {
         true
+    }
+    /// The same about the times in listings.
+    fn lists_time(&self) -> bool {
+        true
+    }
+    /// Sets when a file was last changed. Whoever cannot do that answers with an error, which is no reason to give up.
+    async fn set_modified(&mut self, _path: &str, _at: SystemTime) -> Result<()> {
+        Err(Error::Unsupported)
     }
     /// Up to where the last `write` has certainly arrived without holes. `None` if that is as far as the file goes.
     fn sure(&self) -> Option<u64> {

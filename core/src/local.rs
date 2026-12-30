@@ -3,6 +3,7 @@
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::time::SystemTime;
 
 use crate::{Entry, Error, Kind, Result};
 
@@ -68,6 +69,25 @@ pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
         }
         result => Ok(result?),
     }
+}
+
+pub(crate) fn set_modified(path: &Path, at: SystemTime) -> io::Result<()> {
+    std::fs::File::options().write(true).open(path)?.set_modified(at)
+}
+
+/// Moves things from one folder to another one on the same drive. Returns those that stay because the name is taken there.
+pub fn move_into(from: &Path, names: &[String], to: &Path) -> Result<Vec<String>> {
+    let mut taken = Vec::new();
+    for name in names {
+        if !crate::path::is_safe_name(name) {
+            return Err(Error::BadName);
+        }
+        match rename(&from.join(name), &to.join(name)) {
+            Err(Error::Exists) => taken.push(name.clone()),
+            result => result?,
+        }
+    }
+    Ok(taken)
 }
 
 pub(crate) fn plain(e: io::Error) -> Error {

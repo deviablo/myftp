@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+
+- Compares the two open folders and transfers only what is new or has changed. Never deletes anything
+- Drag files into another folder on the same side, or onto the path above the list, to move them there. With a way back
+- Sorts by name, date or size
+- The time a file was last changed is kept when it is transferred, if the server allows it
+
 ## 1.1.4
 
 - Select several files with Ctrl and Shift, or everything at once with the box below the list

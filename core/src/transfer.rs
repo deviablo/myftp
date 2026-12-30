@@ -275,7 +275,17 @@ impl Upload {
         }
         self.verify(remote, target, length).await?;
         self.torn = false;
+        self.date(remote, target).await?;
         Ok(())
+    }
+
+    /// The time goes along, or comparing two folders would find everything changed that was just transferred.
+    async fn date(&self, remote: &mut dyn Remote, path: &str) -> Result<()> {
+        let Some((_, Some(at))) = self.stamp else { return Ok(()) };
+        match remote.set_modified(path, at).await {
+            Err(e) if e.is_transient() => Err(e),
+            _ => Ok(()),
+        }
     }
 
     async fn unchanged(&self, remote: &mut dyn Remote, target: &str) -> Result<()> {
@@ -439,6 +449,8 @@ impl Work for Upload {
                 _ => {}
             }
         }
+        let growing = self.growing.clone();
+        self.date(remote, &growing).await?;
         self.unchanged(remote, &target).await?;
         self.placing = true;
         match self.place(remote, &target).await {
@@ -662,6 +674,11 @@ impl Work for Download {
         if self.stat(remote).await? != stamp {
             self.started = false;
             return Err(Error::SourceChanged);
+        }
+        // Times from a listing for people may be hours off.
+        if let Some(at) = stamp.1.filter(|_| remote.tells_time()) {
+            let growing = self.growing.clone();
+            let _ = tokio::task::spawn_blocking(move || crate::local::set_modified(&growing, at)).await;
         }
         self.place().await?;
         (self.started, self.left) = (false, false);

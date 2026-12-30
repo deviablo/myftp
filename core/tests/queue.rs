@@ -754,6 +754,115 @@ async fn looking_around_while_deleting() {
     assert_eq!(s.place.names(), ["stays"]);
 }
 
+// ---- Comparing
+
+fn all_of(folder: PathBuf) -> Vec<PathBuf> {
+    std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()).collect()
+}
+
+async fn differences(s: &Setup, order: Order) -> (Comparison, Vec<String>) {
+    let c = s.queue.compare(order, &Progress::default()).await.unwrap();
+    let lines = c.differences.iter().map(|d| format!("{} {:?}", d.path, d.change)).collect();
+    (c, lines)
+}
+
+fn change_time(path: &std::path::Path, seconds: i64) {
+    let f = std::fs::File::options().write(true).open(path).unwrap();
+    let at = f.metadata().unwrap().modified().unwrap();
+    f.set_modified(if seconds < 0 { at - Duration::from_secs(seconds.unsigned_abs()) } else { at + Duration::from_secs(seconds as u64) }).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn comparing_two_folders() {
+    let s = sftp(&[]).await;
+    for f in ["index.html", "same.txt", "img/a.jpg", "img/deep/b.jpg", "older.txt", "touched.txt"] {
+        s.write(&format!("here/site/{f}"), "1234");
+        change_time(&s.place.here(&format!("site/{f}")), -5000);
+    }
+    let up = || Order::Up { what: all_of(s.place.here("site")), to: "/site".into() };
+    let down = || async { Order::Down { from: "/site".into(), what: s.browser.list("/site").await.unwrap(), to: s.place.here("site") } };
+    std::fs::create_dir(s.place.server().join("site")).unwrap();
+
+    // Nothing is there yet. Looking alone changes nothing.
+    let (c, found) = differences(&s, up()).await;
+    assert_eq!(found, ["img/a.jpg New", "img/deep/b.jpg New", "index.html New", "older.txt New", "same.txt New", "touched.txt New"]);
+    assert!(names(&s.place.server().join("site")).is_empty() && s.queue.is_empty());
+    s.queue.add(c.pick(|_| true)).await.unwrap();
+    s.settled().await;
+    // The times went along, so both sides are the same, whatever direction it is looked at from.
+    assert!(differences(&s, up()).await.1.is_empty());
+    assert!(differences(&s, down().await).await.1.is_empty());
+
+    s.write("here/site/index.html", "changed");
+    s.write("here/site/new/c.txt", "c");
+    change_time(&s.place.here("site/touched.txt"), 100);
+    s.write("server/site/older.txt", "newer on the server");
+    s.write("server/site/only-there.txt", "stays");
+    let (c, found) = differences(&s, up()).await;
+    assert_eq!(found, ["index.html Changed", "new/c.txt New", "older.txt Older", "touched.txt Changed"]);
+    // Without a question: that was the point of looking.
+    s.queue.clear();
+    s.queue.add(c.pick(|d| d.change != Change::Older && d.path != "new/c.txt")).await.unwrap();
+    s.settled().await;
+    assert_eq!(s.states(), ["index.html Done", "touched.txt Done"]);
+    assert_eq!((s.read("server/site/index.html"), s.read("server/site/older.txt"), s.read("server/site/only-there.txt")), ("changed".into(), "newer on the server".into(), "stays".into()));
+    assert!(!s.place.server().join("site/new").exists(), "nobody wanted what is in it");
+    assert!(s.script.asked.lock().unwrap().is_empty());
+
+    // And the other way round
+    let (c, found) = differences(&s, down().await).await;
+    assert_eq!(found, ["older.txt Changed", "only-there.txt New"]);
+    s.queue.add(c.pick(|_| true)).await.unwrap();
+    s.settled().await;
+    assert_eq!(s.read("here/site/older.txt"), "newer on the server");
+    assert_eq!(differences(&s, up()).await.1, ["new/c.txt New"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn comparing_over_ftp() {
+    let place = Place::new();
+    let port = modern_ftp::plain(place.server()).await;
+    let connector = Connector::new(account(Protocol::Ftp, port), place.trust.clone());
+    let s = with_connector(place, connector, &[]).await;
+    for f in ["a.txt", "sub/b.txt"] {
+        s.write(&format!("here/site/{f}"), "1234");
+        change_time(&s.place.here(&format!("site/{f}")), -5000);
+    }
+    let up = || Order::Up { what: all_of(s.place.here("site")), to: "/".into() };
+    let (c, found) = differences(&s, up()).await;
+    assert_eq!(found, ["a.txt New", "sub/b.txt New"]);
+    s.queue.add(c.pick(|_| true)).await.unwrap();
+    s.settled().await;
+    // This server cannot set times, but an upload is later than the file.
+    assert!(differences(&s, up()).await.1.is_empty());
+    change_time(&s.place.here("site/a.txt"), 6000);
+    assert_eq!(differences(&s, up()).await.1, ["a.txt Changed"]);
+}
+
+// ---- Moving
+
+#[tokio::test(flavor = "multi_thread")]
+async fn moving_into_another_folder() {
+    let place = Place::new();
+    let port = modern_ftp::plain(place.server()).await;
+    let connector = Connector::new(account(Protocol::Ftp, port), place.trust.clone());
+    for s in [sftp(&[]).await, with_connector(place, connector, &[]).await] {
+        for (f, content) in [("a.txt", "a"), ("b.txt", "b"), ("folder/c.txt", "c"), ("to/b.txt", "precious")] {
+            s.write(&format!("server/{f}"), content);
+            s.write(&format!("here/{f}"), content);
+        }
+        let what = ["a.txt", "b.txt", "folder"].map(String::from);
+        let stays = s.browser.move_into("/", &what, "/to").await.unwrap();
+        assert_eq!(stays, ["b.txt"]);
+        assert_eq!(local::move_into(&s.place.dir.path().join("here"), &what, &s.place.here("to")).unwrap(), ["b.txt"]);
+        for side in ["server", "here"] {
+            assert_eq!((s.read(&format!("{side}/to/b.txt")), s.read(&format!("{side}/b.txt")), s.read(&format!("{side}/to/folder/c.txt")), s.read(&format!("{side}/to/a.txt"))), ("precious".into(), "b".into(), "c".into(), "a".into()));
+            assert!(!s.place.dir.path().join(side).join("a.txt").exists());
+        }
+        assert!(matches!(s.browser.move_into("/", &["..".to_string()], "/to").await, Err(Error::BadName)));
+    }
+}
+
 /// Whoever takes over finds folders that are gone already.
 #[tokio::test(flavor = "multi_thread")]
 async fn deleting_goes_on_after_the_first_connection_broke() {

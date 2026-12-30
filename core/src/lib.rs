@@ -38,7 +38,7 @@ pub use edit::Edit;
 pub use error::{CertificateProblem, Error, Result, Side};
 pub use models::{Account, Entry, Kind, Protocol};
 pub use progress::{Progress, Speed};
-pub use queue::{Answer, Ask, Clash, Direction, Job, Order, Queue, State, Summary};
+pub use queue::{Answer, Ask, Change, Clash, Comparison, Difference, Direction, Job, Order, Queue, State, Summary};
 pub use remote::{Move, Remote};
 pub use secrets::{Keyring, Memory, Secrets};
 pub use servers::{Server, Servers};

@@ -1,6 +1,6 @@
 use std::future::Future;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use russh::client::{self, AuthResult, Handle, KeyboardInteractiveAuthResponse};
@@ -438,6 +438,13 @@ impl Remote for Sftp {
         self.sftp.setstat(self.raw(path)?, meta).await.map(drop).map_err(map)
     }
 
+    async fn set_modified(&mut self, path: &str, at: SystemTime) -> Result<()> {
+        // The protocol only knows both together.
+        let at = at.duration_since(UNIX_EPOCH).ok().and_then(|d| u32::try_from(d.as_secs()).ok()).ok_or(Error::Unsupported)?;
+        let meta = FileAttributes { atime: Some(at), mtime: Some(at), ..FileAttributes::empty() };
+        self.sftp.setstat(self.raw(path)?, meta).await.map(drop).map_err(map)
+    }
+
     async fn read(&mut self, path: &str, offset: u64, to: &mut (dyn AsyncWrite + Send + Unpin), progress: &Progress) -> Result<()> {
         let handle = self.sftp.open(self.raw(path)?, OpenFlags::READ, FileAttributes::empty()).await.map_err(map)?.handle;
         let mut file = Reader::new(self.sftp.clone(), handle.clone(), offset, self.limits.read_len);
@@ -482,7 +489,7 @@ impl Remote for Sftp {
     async fn unpack(&mut self, folder: &str, mut archive: Box<dyn AsyncRead + Send + Unpin>) -> Result<()> {
         check(folder)?;
         // Neither owner nor time from the archive, just like files that are uploaded one by one.
-        let mut command = b"tar -xomf - -C ".to_vec();
+        let mut command = b"tar -xof - -C ".to_vec();
         command.extend(quoted(&self.names.to_bytes(folder)));
         let (mut answers, channel) = self.ssh.channel_open_session().await.map_err(ssh_error)?.split();
         let mut to = channel.make_writer();

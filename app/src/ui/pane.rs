@@ -9,6 +9,7 @@ use adw::prelude::*;
 use ftp_core::{local, path, Entry, Error, Kind, Result};
 use gtk::{gdk, gio, glib, Align};
 use std::cell::{Cell, RefCell};
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::rc::{Rc, Weak};
@@ -18,6 +19,24 @@ use std::time::{Duration, Instant};
 pub enum Side {
     Pc,
     Server,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sort {
+    Name,
+    Newest,
+    Largest,
+}
+
+/// Where something can be dropped.
+#[derive(Clone)]
+enum Place {
+    /// Into the open folder
+    Here,
+    /// Into the folder of a row
+    Row(Weak<Widgets>),
+    /// Into a folder above
+    Above(String),
 }
 
 #[derive(PartialEq)]
@@ -58,6 +77,7 @@ pub struct Pane {
     /// What was clicked last. With Shift, everything from there on is ticked.
     anchor: RefCell<Option<String>>,
     hidden: Cell<bool>,
+    sort: Cell<Sort>,
     store: gio::ListStore,
     rows: RefCell<Vec<Rc<Row>>>,
     shown: Rc<RefCell<HashMap<gtk::ListItem, Rc<Widgets>>>>,
@@ -110,6 +130,29 @@ impl Pane {
             let f = finding.clone();
             search.connect_stop_search(move |_| f.set_active(false));
             top.append(&finding);
+            let menu = gio::Menu::new();
+            for (name, text) in [("name", t("By name")), ("newest", t("Newest first")), ("largest", t("Largest first"))] {
+                menu.append(Some(&text), Some(&format!("sort.by::{name}")));
+            }
+            let sort = gio::SimpleAction::new_stateful("by", Some(glib::VariantTy::STRING), &"name".to_variant());
+            let p = weak.clone();
+            sort.connect_activate(move |a, how| {
+                let (Some(p), Some(how)) = (p.upgrade(), how) else { return };
+                a.set_state(how);
+                p.sort.set(match how.str() {
+                    Some("newest") => Sort::Newest,
+                    Some("largest") => Sort::Largest,
+                    _ => Sort::Name,
+                });
+                p.show();
+                if !p.rows.borrow().is_empty() {
+                    p.view.scroll_to(0, gtk::ListScrollFlags::NONE, None);
+                }
+            });
+            let group = gio::SimpleActionGroup::new();
+            group.add_action(&sort);
+            b.insert_action_group("sort", Some(&group));
+            top.append(&gtk::MenuButton::builder().icon_name("view-sort-descending-symbolic").menu_model(&menu).css_classes(["flat"]).valign(Align::Center).tooltip_text(t("Sort")).build());
             if pc {
                 top.append(&symbol("folder-open-symbolic", &t("Open another folder"), on(weak, |p| p.choose_folder())));
             } else {
@@ -206,7 +249,7 @@ impl Pane {
             let root = gtk::Overlay::builder().child(&b).hexpand(true).vexpand(true).build();
             let drop_note = gtk::Label::builder().label(if pc { t("Download to here") } else { t("Upload to here") }).css_classes(["drop-note"]).halign(Align::Center).valign(Align::End).margin_bottom(18).can_target(false).visible(false).build();
             root.add_overlay(&drop_note);
-            let target = drop_target(weak, None);
+            let target = drop_target(weak, Place::Here);
             for (is, enter) in [(true, true), (false, false)] {
                 let note = drop_note.clone();
                 if enter {
@@ -220,7 +263,7 @@ impl Pane {
             }
             b.add_controller(target);
             Self {
-                root, side, owner: owner.clone(), path: RefCell::new(start), entries: Default::default(), ticks: Default::default(), anchor: Default::default(), hidden: Cell::new(false), store, rows: Default::default(), shown, view, stack, crumbs, crumbs_scroll,
+                root, side, owner: owner.clone(), path: RefCell::new(start), entries: Default::default(), ticks: Default::default(), anchor: Default::default(), hidden: Cell::new(false), sort: Cell::new(Sort::Name), store, rows: Default::default(), shown, view, stack, crumbs, crumbs_scroll,
                 search, finding, narrow: Cell::new(false), actions, all, count, title, drop_note, request: Cell::new(0), moved: Cell::new(None), watch: Default::default(), reload_planned: Cell::new(false),
             }
         })
@@ -266,6 +309,11 @@ impl Pane {
     pub fn set_hidden(&self, on: bool) {
         self.hidden.set(on);
         self.show();
+    }
+
+    /// Everything in the folder that can be seen without a search.
+    pub fn all_shown(&self) -> Vec<Entry> {
+        self.entries.borrow().iter().filter(|e| self.hidden.get() || !e.name.starts_with('.')).cloned().collect()
     }
 
     // ---- What is ticked
@@ -535,8 +583,10 @@ impl Pane {
             l.set_max_width_chars(24);
             l.set_ellipsize(if name.chars().count() > 24 { gtk::pango::EllipsizeMode::Middle } else { gtk::pango::EllipsizeMode::None });
             let b = gtk::Button::builder().child(&l).css_classes(if i == last { vec!["flat", "last"] } else { vec!["flat"] }).build();
+            let steps_to = to.clone();
             let go = on(&Rc::downgrade(self), move |p| p.go(to.clone()));
             b.connect_clicked(move |_| go());
+            b.add_controller(drop_target(&Rc::downgrade(self), Place::Above(steps_to)));
             self.crumbs.append(&b);
         }
         // The end is what matters, as soon as it has a size.
@@ -551,7 +601,13 @@ impl Pane {
             let facts = [e.modified.map(text::when), e.size.filter(|_| e.kind == Kind::File).map(text::size)];
             Rc::new(Row { entry: e.clone(), facts: facts.into_iter().flatten().collect::<Vec<_>>().join(" · ") })
         }).collect();
-        rows.sort_by_cached_key(|r| (r.entry.kind != Kind::Folder, r.entry.name.to_lowercase(), r.entry.name.clone()));
+        let sort = self.sort.get();
+        rows.sort_by_cached_key(|r| {
+            let e = &r.entry;
+            let date = (sort == Sort::Newest).then_some(e.modified);
+            let size = (sort == Sort::Largest && e.kind == Kind::File).then_some(e.size);
+            (e.kind != Kind::Folder, Reverse(date), Reverse(size), e.name.to_lowercase(), e.name.clone())
+        });
         // What cannot be seen must not be deleted by accident.
         self.ticks.borrow_mut().retain(|t| rows.iter().any(|r| r.entry.name == *t));
         self.stack.set_visible_child_name(if !rows.is_empty() { "list" } else if find.is_empty() { "empty" } else { "nothing" });
@@ -594,7 +650,7 @@ impl Pane {
 
     /// Where there is no row.
     fn open_folder_menu(self: &Rc<Self>, on: &gtk::Widget, x: f64, y: f64) {
-        let mut items: Vec<Item> = vec![(t("New folder"), Box::new(|o, p| o.new_folder(p))), (t("Refresh"), Box::new(|_, p| p.reload()))];
+        let mut items: Vec<Item> = vec![(t("New folder"), Box::new(|o, p| o.new_folder(p))), (t("Refresh"), Box::new(|_, p| p.reload())), (t("Compare folders"), Box::new(|o, _| o.compare()))];
         if !self.rows.borrow().is_empty() {
             items.push((t("Select all"), Box::new(|_, p| p.tick_all())));
         }
@@ -627,18 +683,23 @@ impl Pane {
         pop_up(&self.root, &menu, Some(&group), (p.x() as i32, p.y() as i32), at.is_none().then(|| (on.width(), on.height())));
     }
 
-    /// Whether something that is being dragged can be dropped here, and into which folder.
-    fn accepts(&self, drop: &gdk::Drop, row: Option<&Weak<Widgets>>) -> bool {
-        if let Some(row) = row {
-            let folder = row.upgrade().is_some_and(|w| w.row.borrow().as_ref().is_some_and(|r| r.entry.kind == Kind::Folder));
-            if !folder {
-                return false;
-            }
+    /// The folder something would be dropped into.
+    fn folder_of(&self, place: &Place) -> Option<String> {
+        match place {
+            Place::Here => Some(self.path()),
+            Place::Row(w) => w.upgrade().and_then(|w| w.row.borrow().as_ref().filter(|r| r.entry.kind == Kind::Folder).map(|r| self.inside(&r.entry.name))),
+            Place::Above(to) => Some(to.clone()),
         }
-        let Some(owner) = self.owner.upgrade() else { return false };
-        let inside = owner.dragged.borrow().as_ref().map(|d| d.from);
-        match inside {
-            Some(from) => from != self.side,
+    }
+
+    /// Whether something that is being dragged can be dropped there.
+    fn accepts(&self, drop: &gdk::Drop, place: &Place) -> bool {
+        let (Some(to), Some(owner)) = (self.folder_of(place), self.owner.upgrade()) else { return false };
+        let dragged = owner.dragged.borrow();
+        match dragged.as_ref() {
+            Some(d) if d.from != self.side => true,
+            // Moved, then. Not to where it is already, nor into itself.
+            Some(d) => to != d.at && !d.what.iter().any(|e| path::join(&d.at, &e.name) == to),
             // From the file manager
             None => self.side == Side::Server && drop.formats().contains_type(gdk::FileList::static_type()),
         }
@@ -649,23 +710,23 @@ pub fn copy_word(side: Side) -> String {
     if side == Side::Pc { t("Upload") } else { t("Download") }
 }
 
-/// For the whole half, or for a row if it is a folder.
-fn drop_target(pane: &Weak<Pane>, row: Option<Weak<Widgets>>) -> gtk::DropTarget {
+fn drop_target(pane: &Weak<Pane>, place: Place) -> gtk::DropTarget {
     let target = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::COPY);
     target.set_types(&[glib::BoxedAnyObject::static_type(), gdk::FileList::static_type()]);
-    let (p, r) = (pane.clone(), row.clone());
-    target.connect_accept(move |_, drop| p.upgrade().is_some_and(|p| p.accepts(drop, r.as_ref())));
+    let (p, to) = (pane.clone(), place.clone());
+    target.connect_accept(move |_, drop| p.upgrade().is_some_and(|p| p.accepts(drop, &to)));
     let p = pane.clone();
     target.connect_drop(move |_, value, _, _| {
         let Some(p) = p.upgrade() else { return false };
         let Some(owner) = p.owner.upgrade() else { return false };
         p.drop_note.set_visible(false);
-        let to = match row.as_ref().and_then(Weak::upgrade).and_then(|w| w.row.borrow().as_ref().map(|r| r.entry.name.clone())) {
-            Some(name) => p.inside(&name),
-            None => p.path(),
-        };
+        let Some(to) = p.folder_of(&place) else { return false };
         let inside = owner.dragged.borrow_mut().take();
         if let Some(d) = inside {
+            if d.from == p.side {
+                owner.move_to(&p, d.at, d.what.into_iter().map(|e| e.name).collect(), to, false);
+                return true;
+            }
             owner.copy(d.from, d.at, d.what, to);
         } else if let Ok(files) = value.get::<gdk::FileList>() {
             let paths: Vec<_> = files.files().iter().filter_map(|f| f.path()).collect();
@@ -813,7 +874,7 @@ fn factory(pane: &Weak<Pane>, shown: &Rc<RefCell<HashMap<gtk::ListItem, Rc<Widge
             false
         });
         w.root.add_controller(drag);
-        w.root.add_controller(drop_target(&p, Some(Rc::downgrade(&w))));
+        w.root.add_controller(drop_target(&p, Place::Row(Rc::downgrade(&w))));
         item.set_child(Some(&w.root));
         all.borrow_mut().insert(item.clone(), w);
     });

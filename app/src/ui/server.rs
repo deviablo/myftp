@@ -2,7 +2,7 @@
 
 use super::pane::{visible, Dragged, Pane, Side};
 use super::widgets::*;
-use super::{run, Question, Session, Ui};
+use super::{compare, run, Question, Session, Ui};
 use crate::art::{icon, Icon, Ring};
 use crate::l10n::{f, t};
 use crate::text;
@@ -187,6 +187,7 @@ impl ServerPage {
             let menu = gio::Menu::new();
             let first = gio::Menu::new();
             first.append(Some(&t("Refresh")), Some("app.refresh"));
+            first.append(Some(&t("Compare folders")), Some("app.compare"));
             first.append(Some(&t("Show hidden files")), Some("app.hidden"));
             for m in [&first, &super::last_menu()] {
                 menu.append_section(None, m);
@@ -357,7 +358,7 @@ impl ServerPage {
     }
 
     /// Whatever goes into a folder that is being deleted would be deleted with it. Says so, and returns whether it is.
-    fn is_going(&self, side: Side, path: &str) -> bool {
+    pub fn is_going(&self, side: Side, path: &str) -> bool {
         let below = |r: &Rc<Removal>| r.side == side && r.what.iter().any(|e| path::join(&r.at, &e.name).as_str() == path || path.strip_prefix(&path::join(&r.at, &e.name)).is_some_and(|rest| rest.starts_with('/')));
         let going = self.removals.borrow().iter().any(below);
         if going {
@@ -394,10 +395,12 @@ impl ServerPage {
         self.order(Order::Up { what, to });
     }
 
-    fn order(self: &Rc<Self>, order: Order) {
+    pub fn order(self: &Rc<Self>, order: Order) {
         let targets: Vec<(Side, String)> = match &order {
             Order::Up { what, to } => what.iter().filter_map(|p| Some((Side::Server, path::join(to, p.file_name()?.to_str()?)))).collect(),
             Order::Down { from, what, to } => what.iter().flat_map(|e| [(Side::Pc, path::join(&to.to_string_lossy(), &e.name)), (Side::Server, path::join(from, &e.name))]).collect(),
+            // Whoever picked them has looked at that.
+            Order::Picked(_) => Vec::new(),
         };
         if targets.iter().any(|(side, path)| self.is_going(*side, path)) {
             return;
@@ -410,7 +413,59 @@ impl ServerPage {
         });
     }
 
+    /// Compares the two folders that are open.
+    pub fn compare(self: &Rc<Self>) {
+        let folder = |p: &Rc<Pane>| compare::Folder { at: p.path(), what: p.all_shown() };
+        self.with_ui(|ui| compare::open(self, &ui.window, folder(&self.pc), folder(&self.srv)));
+    }
+
     // ---- Names and folders
+
+    /// Moves things to another folder on the same side.
+    pub fn move_to(self: &Rc<Self>, pane: &Rc<Pane>, from: String, names: Vec<String>, to: String, back: bool) {
+        if names.is_empty() || from == to || names.iter().any(|n| self.is_going(pane.side, &path::join(&from, n)) || self.is_going(pane.side, &path::join(&to, n))) {
+            return;
+        }
+        // Every save goes to where the file was opened.
+        let open = self.open.borrow().iter().find(|o| pane.side == Side::Server && names.iter().any(|n| {
+            let moved = path::join(&from, n);
+            o.edit.path() == moved || o.edit.path().strip_prefix(&moved).is_some_and(|r| r.starts_with('/'))
+        })).map(|o| o.name.clone());
+        if let Some(name) = open {
+            return self.say(&f("{0} is still open for editing.", &[&name]));
+        }
+        let (page, pane) = (self.clone(), pane.clone());
+        spawn(async move {
+            let (a, b, all) = (from.clone(), to.clone(), names.clone());
+            let result = match pane.side {
+                Side::Pc => gio::spawn_blocking(move || local::move_into(Path::new(&a), &all, Path::new(&b))).await.expect("does not panic"),
+                Side::Server => {
+                    let browser = page.session.browser.clone();
+                    run(async move { browser.move_into(&a, &all, &b).await }).await
+                }
+            };
+            match result {
+                Err(e) => page.say(&text::error(&e)),
+                Ok(stay) => {
+                    let moved: Vec<String> = names.into_iter().filter(|n| !stay.contains(n)).collect();
+                    if let Some(first) = stay.first() {
+                        page.say(&if stay.len() == 1 { f("{0} already exists there.", &[&visible(first)]) } else { f("{0:N0} items already exist there.", &[&stay.len()]) });
+                    }
+                    if !moved.is_empty() && !back {
+                        let there = match path::name(&to) { "" => "/", name => name };
+                        let text = f("Moved to {0}", &[&visible(there)]);
+                        let (weak, pane) = (Rc::downgrade(&page), Rc::downgrade(&pane));
+                        page.with_ui(|ui| ui.say_undo(&text, move || {
+                            if let (Some(page), Some(pane)) = (weak.upgrade(), pane.upgrade()) {
+                                page.move_to(&pane, to.clone(), moved.clone(), from.clone(), true);
+                            }
+                        }));
+                    }
+                }
+            }
+            pane.load(pane.path(), false).await;
+        });
+    }
 
     /// Asks for a name until there is a usable one.
     async fn ask_name(&self, pane: &Rc<Pane>, title: String, label: String, ok: String, old: &str) -> Option<String> {
