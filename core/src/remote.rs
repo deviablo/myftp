@@ -22,7 +22,6 @@ pub trait Remote: Send {
     /// What is really spoken, never [`Protocol::Auto`].
     fn protocol(&self) -> Protocol;
 
-    /// The folder the server starts in.
     async fn home(&mut self) -> Result<String>;
     async fn list(&mut self, folder: &str) -> Result<Vec<Entry>>;
     async fn stat(&mut self, path: &str) -> Result<Entry>;

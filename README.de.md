@@ -58,4 +58,4 @@ Wie man die App selbst baut und mithilft, steht in der [englischen Fassung](READ
 
 ## Lizenz
 
-My FTP ist Open Source unter der [MIT-Lizenz](LICENSE): Du darfst es benutzen, verändern und weitergeben. Datenschutz: [PRIVACY.md](PRIVACY.md).
+My FTP ist Open Source unter der [MIT-Lizenz](LICENSE): Du darfst es benutzen, verändern und weitergeben. Datenschutz: [PRIVACY.de.md](PRIVACY.de.md).

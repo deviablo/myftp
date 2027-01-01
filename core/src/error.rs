@@ -55,7 +55,6 @@ pub enum Error {
     NotAFile,
     #[error("arrived incomplete: {actual} of {expected} bytes")]
     Incomplete { expected: u64, actual: u64 },
-    /// Somebody else has changed an open file on the server.
     #[error("the file on the server has changed")]
     ChangedOnServer,
     #[error("the file changed during the transfer")]

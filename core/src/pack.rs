@@ -60,7 +60,6 @@ impl Part {
 pub(crate) struct Pack {
     /// The hidden folder is created in here.
     base: String,
-    /// Permissions for new files.
     mode: u32,
     pub parts: Vec<Part>,
     folder: Option<String>,

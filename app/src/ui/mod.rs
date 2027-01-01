@@ -52,11 +52,9 @@ pub struct Session {
     pub spoken: Protocol,
     pub browser: Arc<Browser>,
     pub queue: Queue,
-    /// The folder to begin with.
     pub start: String,
 }
 
-/// Brings questions from the background to the window.
 struct Asker(mpsc::UnboundedSender<Asked>);
 
 enum Asked {
@@ -119,7 +117,6 @@ pub struct Question {
     pub watch: Option<Box<dyn FnOnce(Rc<dyn Fn(bool)>)>>,
 }
 
-/// The end of every main menu.
 pub fn last_menu() -> gio::Menu {
     let m = gio::Menu::new();
     m.append(Some(&t("About My FTP")), Some("app.about"));
@@ -180,7 +177,6 @@ impl Ui {
         ui
     }
 
-    /// Shows what has changed on the overview and the list of transfers.
     pub fn update(&self) {
         let busy = self.sessions.borrow().iter().any(|s| s.queue.is_busy());
         self.home.update(self.servers.borrow().all(), busy);
@@ -349,7 +345,6 @@ impl Ui {
         result
     }
 
-    /// Asks for one password.
     async fn ask_secret(&self, title: &str, text: &str) -> Option<String> {
         let entry = adw::PasswordEntryRow::builder().title(t("Password")).activates_default(true).build();
         let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
@@ -724,7 +719,6 @@ impl Ui {
         }
     }
 
-    /// Where the copies of open files are.
     pub fn edits(&self) -> PathBuf {
         self.data.join("edits")
     }

@@ -17,7 +17,6 @@ use std::time::{Duration, Instant};
 use futures_util::future::{select, Either};
 use tokio::sync::Notify;
 
-/// A file of the server that is open in a program.
 struct Open {
     edit: Arc<Edit>,
     name: String,
@@ -29,7 +28,6 @@ struct Open {
     end: Notify,
 }
 
-/// Something that is being deleted.
 struct Removal {
     side: Side,
     at: String,
@@ -351,7 +349,6 @@ impl ServerPage {
         foot.retry.set_visible(retry);
     }
 
-    /// Everything that is shown there.
     fn stop(&self) {
         self.session.queue.stop_all();
         self.stop_removing();
@@ -373,7 +370,6 @@ impl ServerPage {
 
     // ---- Transferring
 
-    /// Copies what is ticked to the folder that is open on the other side.
     pub fn copy_picked(self: &Rc<Self>, from: &Rc<Pane>) {
         let (at, what, to) = (from.path(), from.picked(), self.other(from).path());
         from.untick();
@@ -413,7 +409,6 @@ impl ServerPage {
         });
     }
 
-    /// Compares the two folders that are open.
     pub fn compare(self: &Rc<Self>) {
         let folder = |p: &Rc<Pane>| compare::Folder { at: p.path(), what: p.all_shown() };
         self.with_ui(|ui| compare::open(self, &ui.window, folder(&self.pc), folder(&self.srv)));
@@ -421,7 +416,6 @@ impl ServerPage {
 
     // ---- Names and folders
 
-    /// Moves things to another folder on the same side.
     pub fn move_to(self: &Rc<Self>, pane: &Rc<Pane>, from: String, names: Vec<String>, to: String, back: bool) {
         if names.is_empty() || from == to || names.iter().any(|n| self.is_going(pane.side, &path::join(&from, n)) || self.is_going(pane.side, &path::join(&to, n))) {
             return;
@@ -757,7 +751,6 @@ impl ServerPage {
                     p.finish(&o).await;
                 }
             });
-            // Every save goes to the server.
             loop {
                 let e = open.edit.clone();
                 select(std::pin::pin!(run(async move { e.saved().await })), std::pin::pin!(open.end.notified())).await;

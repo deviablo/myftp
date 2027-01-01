@@ -126,7 +126,6 @@ impl Connector {
         within(LOGIN, login).await?
     }
 
-    /// Which protocol a given port speaks.
     async fn sniff(&self, port: u16) -> Result<Protocol> {
         if port == 990 {
             return Ok(Protocol::Ftps);

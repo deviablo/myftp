@@ -28,14 +28,10 @@ enum Sort {
     Largest,
 }
 
-/// Where something can be dropped.
 #[derive(Clone)]
 enum Place {
-    /// Into the open folder
     Here,
-    /// Into the folder of a row
     Row(Weak<Widgets>),
-    /// Into a folder above
     Above(String),
 }
 
@@ -56,10 +52,8 @@ struct Widgets {
     row: RefCell<Option<Rc<Row>>>,
 }
 
-/// What a menu offers, and what it does.
 type Item = (String, Box<dyn Fn(&Rc<ServerPage>, &Rc<Pane>)>);
 
-/// What is being dragged from one side to the other.
 pub struct Dragged {
     pub from: Side,
     /// The folder they are in. Another one could be open by the time they are dropped.
@@ -648,7 +642,6 @@ impl Pane {
         }
     }
 
-    /// Where there is no row.
     fn open_folder_menu(self: &Rc<Self>, on: &gtk::Widget, x: f64, y: f64) {
         let mut items: Vec<Item> = vec![(t("New folder"), Box::new(|o, p| o.new_folder(p))), (t("Refresh"), Box::new(|_, p| p.reload())), (t("Compare folders"), Box::new(|o, _| o.compare()))];
         if !self.rows.borrow().is_empty() {
@@ -683,7 +676,6 @@ impl Pane {
         pop_up(&self.root, &menu, Some(&group), (p.x() as i32, p.y() as i32), at.is_none().then(|| (on.width(), on.height())));
     }
 
-    /// The folder something would be dropped into.
     fn folder_of(&self, place: &Place) -> Option<String> {
         match place {
             Place::Here => Some(self.path()),
@@ -692,7 +684,6 @@ impl Pane {
         }
     }
 
-    /// Whether something that is being dragged can be dropped there.
     fn accepts(&self, drop: &gdk::Drop, place: &Place) -> bool {
         let (Some(to), Some(owner)) = (self.folder_of(place), self.owner.upgrade()) else { return false };
         let dragged = owner.dragged.borrow();

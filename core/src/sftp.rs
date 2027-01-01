@@ -27,7 +27,6 @@ pub(crate) struct Sftp {
     limits: Limits,
     /// Can put a file in the place of another in one step.
     replaces: bool,
-    /// Tells how much space is left.
     tells_space: bool,
     names: Names,
     /// The server need not work in order, so only what it has confirmed counts.
@@ -147,7 +146,6 @@ impl Sftp {
         }
     }
 
-    /// Follows a link for the listing.
     async fn follow(&self, path: SftpString, mut entry: Entry) -> Entry {
         if let Some(target) = self.sftp.readlink(path.clone()).await.ok().and_then(|n| n.files.into_iter().next()) {
             let target = target.filename.as_bytes();
@@ -488,7 +486,7 @@ impl Remote for Sftp {
 
     async fn unpack(&mut self, folder: &str, mut archive: Box<dyn AsyncRead + Send + Unpin>) -> Result<()> {
         check(folder)?;
-        // Neither owner nor time from the archive, just like files that are uploaded one by one.
+        // Times come from the archive, but not the owner, just like files that are uploaded one by one.
         let mut command = b"tar -xof - -C ".to_vec();
         command.extend(quoted(&self.names.to_bytes(folder)));
         let (mut answers, channel) = self.ssh.channel_open_session().await.map_err(ssh_error)?.split();

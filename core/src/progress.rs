@@ -45,7 +45,6 @@ pub struct Speed {
 impl Speed {
     const SPAN: Duration = Duration::from_secs(5);
 
-    /// Takes note of how much is done in total and returns the speed.
     pub fn note(&mut self, now: Instant, done: u64) -> u64 {
         // A retry starts to count from a lower number.
         if self.seen.back().is_some_and(|(_, d)| *d > done) {

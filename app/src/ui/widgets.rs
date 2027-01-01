@@ -24,7 +24,6 @@ pub fn hbox(space: i32) -> gtk::Box {
 pub fn label(text: &str, classes: &[&str]) -> gtk::Label {
     gtk::Label::builder().label(text).xalign(0.0).css_classes(classes.to_vec()).build()
 }
-/// Breaks into several lines.
 pub fn wrapped(text: &str, classes: &[&str]) -> gtk::Label {
     let l = label(text, classes);
     l.set_wrap(true);

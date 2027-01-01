@@ -19,7 +19,6 @@ async fn a_day(place: &Place, connector: Connector, expect: Protocol) {
     assert_eq!(remote.home().await.unwrap(), "/");
     assert_eq!(remote.list("/").await.unwrap(), []);
 
-    // Folders
     remote.create_folder("/www").await.unwrap();
     assert!(matches!(remote.create_folder("/www").await, Err(Error::Exists)));
     assert!(matches!(remote.list("/nope").await, Err(Error::NotFound | Error::Server(_))));
@@ -27,7 +26,6 @@ async fn a_day(place: &Place, connector: Connector, expect: Protocol) {
     assert!(matches!(remote.stat("/nope").await, Err(Error::NotFound)));
     assert!(matches!(remote.create_folder("/x\r\nDELE y").await, Err(Error::BadName)));
 
-    // Up
     let mut line = line(&connector);
     let big = content(BIG);
     std::fs::write(place.here("big"), &big).unwrap();
@@ -46,7 +44,6 @@ async fn a_day(place: &Place, connector: Connector, expect: Protocol) {
     Upload::new(place.here("new"), "/www/empty", true).run(&mut line, &Progress::default()).await.unwrap();
     assert_eq!(std::fs::read_to_string(place.server().join("www/empty")).unwrap(), "new");
 
-    // Down
     let progress = Progress::default();
     Download::new("/www/big", place.here("copy"), false).run(&mut line, &progress).await.unwrap();
     assert!(std::fs::read(place.here("copy")).unwrap() == big);
@@ -71,7 +68,6 @@ async fn a_day(place: &Place, connector: Connector, expect: Protocol) {
     }
     assert_eq!(listed.len(), NAMES.len() + 2);
 
-    // Rename
     remote.rename("/www/-dash", "/www/dash").await.unwrap();
     assert!(matches!(remote.rename("/www/dash", "/www/big").await, Err(Error::Exists)));
     assert!(std::fs::read(place.server().join("www/big")).unwrap() == big);

@@ -36,7 +36,6 @@ impl Line {
         self
     }
 
-    /// The open connection, or a new one.
     pub async fn remote(&mut self) -> Result<&mut dyn Remote> {
         if self.remote.as_ref().is_some_and(|r| r.is_broken()) {
             self.remote = None;
@@ -57,7 +56,6 @@ impl Line {
         self.remote.is_some()
     }
 
-    /// Forgets a dead connection.
     pub(crate) fn hang_up(&mut self) {
         self.remote = None;
     }
@@ -154,7 +152,6 @@ pub struct Upload {
     only: Option<Stamp>,
     /// The old file is out of the way under this name at the moment.
     aside: Option<String>,
-    /// Permissions of the file that is being replaced.
     mode: Option<u32>,
 }
 
@@ -180,7 +177,6 @@ impl Upload {
         }
     }
 
-    /// Whether `discard` has something to do.
     pub fn has_leftovers(&self) -> bool {
         self.left || self.aside.is_some()
     }
@@ -190,7 +186,6 @@ impl Upload {
         (self.overwrite, self.target) = (true, None);
     }
 
-    /// Removes the unfinished file from the server.
     pub async fn discard(&mut self, line: &mut Line) -> Result<()> {
         if line.remote.is_some() && line.remote().await?.keep_alive().await.is_err() {
             line.remote = None;
@@ -214,7 +209,6 @@ impl Upload {
         Ok(())
     }
 
-    /// Finds out what is at the destination.
     async fn look(&mut self, remote: &mut dyn Remote) -> Result<String> {
         if let Some(target) = &self.target {
             return Ok(target.clone());
@@ -482,7 +476,6 @@ async fn exists(remote: &mut dyn Remote, path: &str) -> Result<bool> {
     }
 }
 
-/// How much of a growing file is there.
 async fn arrived(remote: &mut dyn Remote, path: &str) -> Result<Option<u64>> {
     match remote.size(path).await {
         Err(e) if e.is_transient() => Err(e),
@@ -556,7 +549,6 @@ impl Download {
         line.persist(self, progress).await
     }
 
-    /// Whether `discard` has something to do.
     pub fn has_leftovers(&self) -> bool {
         self.left
     }
@@ -565,7 +557,6 @@ impl Download {
         self.overwrite = true;
     }
 
-    /// Removes the unfinished file from this computer.
     pub async fn discard(&mut self) -> Result<()> {
         self.started = false;
         match fs::remove_file(&self.growing).await {
@@ -599,7 +590,6 @@ impl Download {
         fs::OpenOptions::new().write(true).custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32).open(&self.growing).await
     }
 
-    /// Is the destination free for us?
     async fn free(&self) -> Result<()> {
         match fs::symlink_metadata(&self.dest).await {
             Ok(meta) if !self.overwrite || meta.is_dir() => Err(Error::Exists),

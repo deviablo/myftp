@@ -104,7 +104,6 @@ pub enum Icon {
 
 thread_local!(static ICONS: RefCell<HashMap<Icon, gdk::Texture>> = Default::default());
 
-/// A small picture, `height` pixels high.
 pub fn icon(kind: Icon, height: i32) -> gtk::Image {
     let kind = if let Icon::Server(c) = kind { Icon::Server(c % COLORS.len()) } else { kind };
     let p = gtk::Image::builder().pixel_size(height * 228 / 200).valign(gtk::Align::Center).accessible_role(gtk::AccessibleRole::Presentation).build();
@@ -182,7 +181,6 @@ const FILES: [(f64, f64, f64); 12] = [
     (306.0, 0.15, 0.7), (286.0, 0.5, 0.9), (308.0, 0.8, 0.6), (350.0, 0.32, 0.55), (368.0, 0.66, 0.8),
 ];
 const FILE: (f64, f64, f64, f64) = (-22.0, -14.0, 44.0, 28.0);
-/// The lamps of the two drives.
 const LAMPS: [(f64, f64); 2] = [(161.7, 234.0), (161.7, 268.0)];
 const LAMP: (f64, f64, f64, f64) = (-26.0, -20.0, 52.0, 40.0);
 /// Seconds until the sheets have risen from the server.
@@ -419,7 +417,6 @@ impl Art {
 
 // ---- Progress
 
-/// Progress ring for the blue panel.
 pub struct Ring {
     pub widget: gtk::DrawingArea,
     state: std::rc::Rc<Cell<f64>>,

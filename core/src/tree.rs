@@ -24,11 +24,8 @@ const HANDS: usize = 4;
 const WORTH: usize = 40;
 
 enum Task {
-    /// Look what is in a folder.
     Enter(usize),
-    /// These files of a folder.
     Files(Option<usize>, Vec<String>),
-    /// The folder itself, now that it is empty.
     Leave(usize),
 }
 
@@ -126,7 +123,6 @@ impl State {
 }
 
 impl Job<'_> {
-    /// Waits until `f` finds something.
     async fn when<T>(&self, mut f: impl FnMut(&mut State) -> Option<T>) -> T {
         loop {
             let mut changed = std::pin::pin!(self.changed.notified());

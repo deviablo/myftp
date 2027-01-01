@@ -693,7 +693,6 @@ async fn deleting_with_trouble() {
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
     delete(&s, "heap", &Progress::default()).await.unwrap();
 
-    // Called off
     heap(&s);
     let progress = Progress::default();
     let stop = async {

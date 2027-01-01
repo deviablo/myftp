@@ -41,7 +41,6 @@ impl Place {
         self.dir.path().join("here").join(name)
     }
 
-    /// Names in the server's folder, sorted.
     pub fn names(&self) -> Vec<String> {
         names(&self.server())
     }

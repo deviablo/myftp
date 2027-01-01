@@ -34,20 +34,17 @@ pub enum Order {
     Up { what: Vec<PathBuf>, to: String },
     /// `what` is part of a listing of `from`.
     Down { from: String, what: Vec<Entry>, to: PathBuf },
-    /// What was picked from a [`Comparison`].
     Picked(Picked),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
-    /// Missing on the other side.
     New,
     Changed,
     /// Also changed, but the one on the other side is newer.
     Older,
 }
 
-/// A file that is not the same on both sides.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Difference {
     /// Relative to the folders that were compared.
@@ -98,19 +95,16 @@ impl State {
     }
 }
 
-/// One file, for display.
 #[derive(Debug, Clone)]
 pub struct Job {
     /// Counts up across all queues.
     pub id: u64,
     pub direction: Direction,
     pub name: String,
-    /// The folder it goes to.
     pub to: String,
     pub size: Option<u64>,
     pub done: u64,
     pub state: State,
-    /// Whether [`Queue::retry`] makes sense.
     pub can_retry: bool,
 }
 
@@ -127,9 +121,7 @@ pub struct Summary {
     pub active: usize,
     pub stopped: usize,
     pub failed: usize,
-    /// The first one that failed.
     pub trouble: Option<(String, Arc<Error>)>,
-    /// Orders that are being prepared.
     pub preparing: usize,
     /// The connection is gone, and the queue tries to get it back.
     pub lost: bool,
@@ -141,7 +133,6 @@ impl Summary {
     }
 }
 
-/// There already is a file with this name.
 #[derive(Debug, Clone)]
 pub struct Clash {
     pub direction: Direction,
@@ -226,7 +217,6 @@ struct Item {
 enum Source {
     Here(PathBuf),
     There(String),
-    /// Nothing that can be transferred.
     Nothing,
 }
 
@@ -272,7 +262,6 @@ const HANDS: usize = 4;
 struct Data {
     items: Vec<Item>,
     batch: u64,
-    /// The orders that are being prepared.
     preparing: Vec<(u64, Progress)>,
     rubbish: VecDeque<Rubbish>,
     hands: Vec<Hand>,
@@ -295,7 +284,6 @@ struct Inner {
     changed: watch::Sender<u64>,
 }
 
-/// The transfers of one server.
 #[derive(Clone)]
 pub struct Queue(Arc<Inner>);
 
@@ -855,7 +843,6 @@ struct Found {
     folder: String,
     entry: Entry,
     source: Source,
-    /// Why it cannot be transferred.
     problem: Option<Arc<Error>>,
 }
 
@@ -874,7 +861,6 @@ struct Gathered {
     search: Search,
     /// What is already there, by folder, as far as it matters.
     there: HashMap<String, HashMap<String, Entry>>,
-    /// Folders that have to be created.
     missing: Vec<String>,
     /// Folders in whose place there is a file.
     blocked: HashSet<String>,
@@ -1016,7 +1002,6 @@ impl Inner {
         }
     }
 
-    /// Looks at both sides.
     async fn gather(&self, order: Order, progress: &Progress) -> Result<Gathered> {
         let (direction, to, search) = match order {
             Order::Up { what, to } => {

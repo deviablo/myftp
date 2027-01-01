@@ -121,7 +121,6 @@ impl Edit {
         (!names.is_empty()).then_some((names, at))
     }
 
-    /// The copy to hand to a program.
     pub fn copy(&self) -> &Path {
         &self.copy
     }
@@ -130,7 +129,6 @@ impl Edit {
         &self.path
     }
 
-    /// Whether something was saved that is not on the server.
     pub async fn is_ahead(&self) -> bool {
         let state = self.state.lock().await;
         // Without the copy there is nothing to lose.

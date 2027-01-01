@@ -62,7 +62,6 @@ pub fn size(b: u64) -> String {
     format!("{s} {}", units[unit])
 }
 
-/// Size and date, whichever of them is known.
 pub fn facts(size_: Option<u64>, modified: Option<SystemTime>) -> String {
     let parts: Vec<String> = [size_.map(size), modified.map(when)].into_iter().flatten().collect();
     if parts.is_empty() { t("unknown") } else { parts.join(", ") }
@@ -102,7 +101,6 @@ pub fn files(n: usize) -> String {
     if n == 1 { t("1 file") } else { f("{0:N0} files", &[&n]) }
 }
 
-/// A few words, for lists.
 pub fn short(e: &Error) -> String {
     match e {
         Error::PermissionDenied => t("no permission"),

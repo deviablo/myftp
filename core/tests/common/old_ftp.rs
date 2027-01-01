@@ -28,9 +28,7 @@ pub struct Options {
     pub follow: bool,
     /// Sends more than there is.
     pub endless: bool,
-    /// Tells the exact time of a file.
     pub exact: bool,
-    /// Every command that was received.
     pub log: Arc<Mutex<Vec<String>>>,
 }
 

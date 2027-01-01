@@ -28,7 +28,6 @@ pub(crate) struct Ftp {
     mlst: bool,
     /// Tells the exact time of a file, even if the listing does not. Assumed until it refuses.
     mdtm: bool,
-    /// Lets us set the time of a file.
     mfmt: bool,
     /// The real folders in a folder, for deleting.
     folders: HashMap<String, HashSet<String>>,

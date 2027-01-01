@@ -35,7 +35,7 @@ pub struct Options {
     /// Files may be changed, but no new ones created.
     pub no_new_files: bool,
     pub no_renaming: bool,
-    /// The how manieth write is refused, once.
+    /// Which write is refused, counted from one. Happens once.
     pub fail_write: Arc<AtomicU64>,
     /// So many entries for the folder itself in every listing.
     pub dots: usize,
